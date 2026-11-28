@@ -10,7 +10,9 @@ function connect_database() {
         init_schema($DBH);
         return $DBH;
     } catch (\PDOException $e) {
-        die("DB error: " . $e->getMessage());
+        error_log('SUFI database error: ' . $e->getMessage());
+        http_response_code(500);
+        die('Database unavailable');
     }
 }
 
@@ -274,23 +276,30 @@ function count_posts($DBH) {
     return (int) $DBH->query("SELECT COUNT(*) FROM Post")->fetchColumn();
 }
 
-function oldest_post_id($DBH) {
-    return (int) $DBH->query("SELECT COALESCE(MIN(id), 0) FROM Post")->fetchColumn();
+function count_public_posts($DBH) {
+    return (int) $DBH->query("SELECT COUNT(*) FROM Post WHERE visibility = 'public'")->fetchColumn();
+}
+
+function oldest_public_post_id($DBH) {
+    return (int) $DBH->query("SELECT COALESCE(MIN(id), 0) FROM Post WHERE visibility = 'public'")->fetchColumn();
 }
 
 function posts_with_tag($DBH, $tag, $limit = 50) {
+    // The tag can contain LIKE wildcards ('_'), so escape the pattern and
+    // tell SQLite which escape character to use.
+    $like = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string) $tag);
     return get($DBH,
-        "SELECT * FROM Post WHERE content LIKE ? ORDER BY published DESC LIMIT ?",
-        ['%#' . $tag . '%', (int) $limit]
+        "SELECT * FROM Post WHERE content LIKE ? ESCAPE '\\' ORDER BY published DESC LIMIT ?",
+        ['%#' . $like . '%', (int) $limit]
     );
 }
 
-function get_posts_page($DBH, $limit, $max_id = null) {
+function get_public_posts_page($DBH, $limit, $max_id = null) {
     if ($max_id === null) {
-        return get($DBH, "SELECT * FROM Post ORDER BY id DESC LIMIT ?", [(int) $limit]);
+        return get($DBH, "SELECT * FROM Post WHERE visibility = 'public' ORDER BY id DESC LIMIT ?", [(int) $limit]);
     }
     return get($DBH,
-        "SELECT * FROM Post WHERE id <= ? ORDER BY id DESC LIMIT ?",
+        "SELECT * FROM Post WHERE visibility = 'public' AND id <= ? ORDER BY id DESC LIMIT ?",
         [(int) $max_id, (int) $limit]
     );
 }

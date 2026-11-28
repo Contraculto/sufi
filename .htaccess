@@ -1,8 +1,11 @@
 RewriteEngine On
 RewriteBase /
 
-# Block direct access to sys/ (config, keys, DB, logs)
-RewriteRule ^sys/ - [F,L]
+# Block direct access to runtime and development directories (config, keys,
+# DB, logs, tests, deploy examples, templates). Only fonts/ is meant to be
+# readable as static files.
+RewriteRule ^(sys|scripts|tests|docs|deploy|templates)/ - [F,L]
+RewriteRule ^\.git(/|$) - [F,L]
 
 # ── Standalone deployment (SUFI is the whole site) ───────────────────────────
 # Uncomment these three lines and comment out the "Coexistence" block below.

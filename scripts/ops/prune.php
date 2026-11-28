@@ -34,4 +34,18 @@ foreach (glob($root . '/sys/uploads/*') ?: [] as $file) {
 }
 
 echo date('c') . " pruned inbox items older than {$days}d: {$deleted}, orphaned uploads: {$orphans}\n";
+
+// Remote actor documents and per-IP rate-limit files share sys/cache/. Their
+// useful life is minutes, so anything untouched for a week is dead weight.
+$cache_dir = $root . '/sys/cache';
+$cached    = 0;
+foreach (glob($cache_dir . '/*.json') ?: [] as $file) {
+    if (is_file($file) && filemtime($file) < time() - 7 * 86400 && @unlink($file)) {
+        $cached++;
+    }
+}
+if ($cached > 0) {
+    echo date('c') . " pruned {$cached} stale cache files\n";
+}
+
 exit(0);

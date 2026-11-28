@@ -10,7 +10,7 @@ function outbox($user_data) {
     $base  = "{$base_url}ap/outbox";
 
     if (!$page) {
-        $total = \SUFI\System\Database\count_posts($db_handler);
+        $total = \SUFI\System\Database\count_public_posts($db_handler);
         $data  = [
             "@context"   => "https://www.w3.org/ns/activitystreams",
             "id"         => $base,
@@ -19,12 +19,12 @@ function outbox($user_data) {
             "first"      => "{$base}?page=true",
         ];
         if ($total > 0) {
-            $data["last"] = "{$base}?page=true&max_id=" . \SUFI\System\Database\oldest_post_id($db_handler);
+            $data["last"] = "{$base}?page=true&max_id=" . \SUFI\System\Database\oldest_public_post_id($db_handler);
         }
         return json_encode($data);
     }
 
-    $rows = \SUFI\System\Database\get_posts_page($db_handler, $limit + 1, $max);
+    $rows = \SUFI\System\Database\get_public_posts_page($db_handler, $limit + 1, $max);
     $more = count($rows) > $limit;
     if ($more) { array_pop($rows); }
 

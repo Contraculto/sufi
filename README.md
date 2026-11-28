@@ -2,6 +2,8 @@
 
 A minimal, no-framework PHP ActivityPub server for one user. Drop it on any shared PHP host alongside an existing website. No Composer, no build step, no database server.
 
+Current version: **1.0.0** — see [CHANGELOG.md](CHANGELOG.md) for what changed.
+
 ---
 
 ## How the Fediverse works
@@ -69,11 +71,17 @@ sys/
   public.pem       RSA public key
   logs/            security.log (rotated at 1MB)
   cache/           short-lived cache of remote actor documents
+  uploads/         uploaded images, served through /ap/media/
+  backups/         daily database backups
 scripts/
+  test.sh          full test suite (builds throwaway instances)
+  deploy.sh        production deploy (tests, upload, smoke checks)
   ops/deliver.php  delivery worker, run from cron every minute
+  ops/health.php   health check, run from cron every 15 minutes
   ops/backup.sh    daily SQLite backup (keeps the last 14)
   ops/restore.sh   restore a backup (verified, --yes required)
   ops/prune.php    drops inbox items older than $inbox_retention_days
+  ops/backfill.php fills actor handles on old inbox rows
   ops/reclassify.php  recompute inbox/timeline scope for stored items
 templates/
   actor.php        builds Actor JSON
@@ -86,10 +94,13 @@ templates/
   home.php         HTML profile page (bio, recent public entries)
   panel.php        Admin dashboard (post, edit, follow/unfollow)
 .htaccess          Apache routing
+tests/             test runner + fake remote server
+fonts/             self-hosted woff2 files (Anton, Space Mono)
 deploy/
   apache-coexist.htaccess   rules to add to an existing site's .htaccess
   apache-vhost.conf         full VirtualHost example
   nginx.conf                Nginx server block example
+  nginx-real-world-example.conf  production-style Nginx config
 ```
 
 ### Database tables
@@ -173,7 +184,7 @@ $base_path = '';
 setup the files live in `/var/www/html/sufi/` but the activity URLs are still
 `https://example.com/ap/actor`, so `$base_path` stays empty.
 
-Two more settings have safe defaults and rarely need touching:
+Settings with safe defaults that rarely need touching:
 
 ```php
 $allow_private_fetch = false;  // keep false: only https + public IPs are fetched
@@ -187,6 +198,8 @@ $collection_page_size = 40;       // followers/following per page
 $inbox_retention_days = 90;
 $session_lifetime     = 43200;  // panel idle logout, seconds
 $login_max_attempts   = 5;      // per 15 minutes, per IP
+$inbox_rate_limit     = 120;    // inbox requests per minute, per IP (0 = off)
+$max_activity_bytes   = 1048576; // reject oversized inbox payloads
 ```
 
 The deploy script installs four cron jobs on the server:
@@ -232,14 +245,15 @@ Add the following to the top of your existing site's `.htaccess` (the one in the
 ```apache
 RewriteEngine On
 
-# SUFI: block sys/
-RewriteRule ^sufi/sys/ - [F,L]
+# SUFI: block runtime/development directories
+RewriteRule ^sufi/(sys|scripts|tests|docs|deploy|templates|\.git)/ - [F,L]
 
 # SUFI: route ActivityPub paths
-RewriteRule ^\.well-known/(webfinger|host-meta)$ /sufi/index.php [QSA,L]
+RewriteRule ^\.well-known/(webfinger|host-meta|nodeinfo)$ /sufi/index.php [QSA,L]
 RewriteRule ^ap(/.*)?$ /sufi/index.php [QSA,L]
+RewriteRule ^tags(/.*)?$ /sufi/index.php [QSA,L]
 RewriteRule ^@([^/]+)/?$ /sufi/index.php [QSA,L]
-RewriteRule ^authorize_interaction$ /sufi/index.php [QSA,L]
+RewriteRule ^authorize_interaction/?$ /sufi/index.php [QSA,L]
 
 # ... your existing rules follow here ...
 ```
@@ -259,11 +273,12 @@ See `deploy/nginx.conf` for a complete server block.
 The key directive: route specific paths to SUFI's `index.php` while keeping the rest for your existing site.
 
 ```nginx
-location ~ ^/(\.well-known/(webfinger|host-meta)|ap(/|$)|@[^/]+/?$|authorize_interaction/?$) {
+location ~ ^/(\.well-known/(webfinger|host-meta|nodeinfo)|ap(/|$)|tags(/|$)|@[^/]+/?$|authorize_interaction/?$) {
     fastcgi_pass   unix:/run/php/php8.4-fpm.sock;
     fastcgi_param  SCRIPT_FILENAME /var/www/html/sufi/index.php;
     fastcgi_param  REQUEST_URI     $request_uri;
     include        fastcgi_params;
+    fastcgi_param  HTTPS on;
 }
 ```
 
@@ -319,7 +334,7 @@ Two methods are supported:
 1. **Session cookie** — log in through the panel at `/sufi/` and use the returned cookie for all requests. This is what the web panel uses.
 2. **Password in request body** — include `password=your-secret` in POST form data or JSON for write endpoints.
 
-Read-only endpoints (`GET /ap/post`, `GET /ap/inbox`, `GET /ap/timeline`) require a session cookie. Write endpoints accept either method.
+Read-only panel endpoints (`GET /ap/post`, `GET /ap/inbox`, `GET /ap/timeline`, `GET /ap/people`) accept either method. Public ActivityPub endpoints (`/ap/actor`, `/ap/outbox`, public `/ap/post/{guid}`) need no authentication.
 
 ### Create a post
 
@@ -335,6 +350,12 @@ Optional reply: add `in_reply_to=https://mastodon.social/@user/123456`
 `visibility` is `public` (default), `unlisted` or `private` (followers only;
 Mastodon calls it "followers"). `spoiler_text` sets a content warning, which is
 sent as `summary` plus `sensitive: true`.
+
+Only `public` posts are listed on the profile page, in tag pages and in
+`/ap/outbox`. `unlisted` posts are delivered to followers and remain readable
+at their `/ap/post/{guid}` URL, but they are not enumerated. `private` posts
+are delivered to followers and are **not** fetchable anonymously — their URL
+returns 404 unless you are signed in to the panel.
 
 Mentions (`@user@server`) and hashtags (`#tag`) are recognised automatically:
 they are linkified in the Note's HTML and added to its `tag` array (mentions are
@@ -638,11 +659,11 @@ These are called automatically by other fediverse servers. You don't call them d
 | `GET` | `/.well-known/host-meta` | Discovery: XML pointer to WebFinger |
 | `GET` | `/ap/actor` | Your ActivityPub profile + public key |
 | `POST` | `/ap/inbox` | Receives Follow, Undo, and other activities |
-| `GET` | `/ap/outbox` | Paginated `OrderedCollection`; pages via `?page=true&max_id=` |
+| `GET` | `/ap/outbox` | Paginated `OrderedCollection` of public posts; pages via `?page=true&max_id=` |
 | `GET` | `/ap/followers` | Paginated collection of actor URIs following you |
 | `GET` | `/ap/following` | Paginated collection of actor URIs you follow |
 | `GET` | `/ap/likes` | Objects you have liked |
-| `GET` | `/ap/post/{guid}` | A single Note object |
+| `GET` | `/ap/post/{guid}` | A single Note object (public/unlisted; `private` requires a panel session) |
 | `GET` | `/ap/media/{file}` | Uploaded images referenced by posts |
 | `GET` | `/ap/nodeinfo` | NodeInfo 2.1 document (software, post count) |
 | `GET` | `/.well-known/nodeinfo` | Discovery link for the NodeInfo document |
@@ -703,14 +724,15 @@ rm sys/sufi.sqlite
 ## Security notes
 
 - `sys/` is blocked from direct web access via `.htaccess` and the Nginx/Apache configs
+- `scripts/`, `tests/`, `docs/`, `deploy/` and `templates/` are blocked as well; only `fonts/` is served as a static directory
 - The private key (`sys/private.pem`) and database (`sys/sufi.sqlite`) are inside `sys/` and therefore protected
 - Never commit `sys/private.pem` or `sys/sufi.sqlite` to version control — add them to `.gitignore`
-- The `password` in `config.php` is compared with `===` (plain string). Use a long random value. There is no rate limiting, so consider IP-restricting `/ap/post` and `/ap/action` at the web server level if needed
+- The `password` in `config.php` is compared in constant time. Use a long random value, or better a bcrypt/argon hash — an empty password is rejected. Panel login and password-authenticated API calls share a per-IP attempt limit, and the public inbox is rate-limited per IP as well
 - Browser-based requests use a session cookie protected by a CSRF token; script/API clients authenticate with the password in the request body
-- Every activity posted to the inbox is signature-checked before it is stored or acted on: unsigned, tampered, or wrong-key deliveries get HTTP 401
+- Every activity posted to the inbox is signature-checked before it is stored or acted on: unsigned, tampered, or wrong-key deliveries get HTTP 401. Signatures must cover the request target, host, date and body digest, so an old signature cannot be replayed with a new date or endpoint
 - Incoming `Create` and `Announce` activities are stored as inbox items, `Like`s also land in the likes collection, `Follow`/`Undo` update followers. Everything else is accepted and ignored — SUFI is a publishing server, not a reader
 - The panel logs in by posting back to `/sufi/` itself, so it works without extra rewrite rules for `/sufi/login` or `/sufi/logout`
-- Remote fetches are limited to HTTPS and public IPs, with a 4s timeout, no redirects, and a short-lived cache — the inbox is public, so this matters
+- Remote fetches are limited to HTTPS and public IPs with a 4s timeout, no redirects, and a short-lived cache. Outbound deliveries go through the same host guard with a 10s timeout. Inbox and key URLs come from remote actor documents, so this guard is what stops SUFI from being used as an SSRF proxy
 - Failed signature checks and delivery failures append to a single rotated `sys/logs/security.log`, never one file per request
 - Inbound `Update` of an actor refreshes its stored profile; `Move` transfers
   the follower/following entries to the new account
@@ -722,11 +744,19 @@ rm sys/sufi.sqlite
   after `$session_lifetime` of inactivity; the panel sends CSP / nosniff /
   frame-deny headers
 - Uploads are validated with `getimagesize()`, stored under `sys/uploads/` and
-  served through `/ap/media/` — the directory itself is not web-accessible
+  served through `/ap/media/` — the directory itself is not web-accessible.
+  Media URLs are protected by an unguessable random name, not by authentication:
+  a private post's image is still readable by anyone who obtains its URL
+- Public pages send a strict Content-Security-Policy (no scripts, same-origin
+  fonts/images); the panel adds the inline script and same-origin `connect-src`
+  it needs
+- Profile edits are federated as an `Update` of the actor document, so
+  followers see a new name, bio or avatar without waiting for a cache refresh
 - Posts are stored as plain text and rendered to safe HTML (escaped, URL
   linkified, mentions/hashtags tagged, paragraphs preserved) when they go out
-- The panel CSP allows only same-origin images and no framing; uploads are
-  removed with their post and orphans are pruned after a day
+- The panel CSP allows same-origin and HTTPS images (an avatar may be hosted
+  elsewhere), no scripts beyond its own inline panel code, and no framing;
+  uploads are removed with their post and orphans are pruned after a day
 - `$password` accepts a plain string or a bcrypt/argon hash; a hash is
   recommended (it survives a config leak)
 
@@ -765,6 +795,9 @@ SUFI_BACKUP_KEEP=30 ./scripts/ops/backup.sh  # keep more
 ```
 
 Every backup is verified with `PRAGMA integrity_check` before it is kept.
+The database is the only thing `backup.sh` copies — uploaded images in
+`sys/uploads/` are not included, so archive that directory separately if you
+care about keeping them.
 
 Restore (refuses to run without `--yes`, verifies the backup first, keeps the
 current database as `sys/sufi.sqlite.pre-restore-<stamp>`):

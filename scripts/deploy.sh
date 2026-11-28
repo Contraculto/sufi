@@ -27,7 +27,7 @@ CHECK=0
 # file that silently does not get deployed — the two outages so far came from
 # exactly that, so --check validates the lists and deploy.sh refuses to start
 # if something is missing.
-APP_FILES=(index.php .htaccess README.md LICENSE AGENTS.md templates fonts deploy)
+APP_FILES=(index.php .htaccess README.md CHANGELOG.md LICENSE templates fonts deploy)
 SYS_FILES=(sys/database.php sys/sufi.sql sys/delivery.php)
 OPS_FILES=(deliver.php health.php backup.sh restore.sh prune.php backfill.php reclassify.php)
 
@@ -81,7 +81,7 @@ if [[ $DRY -eq 1 ]]; then
     log "DRY-RUN — changes that would be uploaded to $REMOTE_DIR"
     rsync -navc --delete \
         --exclude 'sys/' --exclude '.git/' --exclude 'tests/' --exclude 'scripts/' \
-        --exclude '.github/' --exclude '*~' \
+        --exclude 'docs/' --exclude '.github/' --exclude '*~' \
         "$ROOT/" "root@$HOST:$REMOTE_DIR/"
     rsync -navc "${sys_paths[@]}" "root@$HOST:$REMOTE_DIR/sys/"
     rsync -navc "${ops_paths[@]}" "root@$HOST:$REMOTE_DIR/scripts/ops/"
@@ -103,7 +103,7 @@ ssh "root@$HOST" "cd $REMOTE_DIR && cp -a index.php index.php.bak-$STAMP && cp -
 log "uploading application files"
 rsync -a --delete \
     --exclude 'sys/' --exclude '.git/' --exclude 'tests/' --exclude 'scripts/' \
-    --exclude '.github/' --exclude '*~' \
+    --exclude 'docs/' --exclude '.github/' --exclude '*~' \
     "$ROOT/" "root@$HOST:$REMOTE_DIR/"
 ssh "root@$HOST" "mkdir -p $REMOTE_DIR/scripts/ops"
 rsync -a "${sys_paths[@]}" "root@$HOST:$REMOTE_DIR/sys/"

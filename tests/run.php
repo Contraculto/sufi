@@ -91,21 +91,22 @@ function post(string $url, array $fields, ?string &$jar = null): array {
         ['Content-Type: application/x-www-form-urlencoded'], $jar);
 }
 
-function sign_post(string $url, array $payload, string $key_path, string $key_id, ?string $send_body = null): array {
+function sign_post(string $url, array $payload, string $key_path, string $key_id,
+    ?string $send_body = null, string $digest_algo = 'sha256', string $digest_label = 'SHA-256'): array {
     $json   = json_encode($payload);
     $parts  = parse_url($url);
     $host   = $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
     $path   = ($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : '');
     $date   = gmdate('D, d M Y H:i:s \G\M\T');
-    $digest = base64_encode(hash('sha256', $json, true));
+    $digest = base64_encode(hash($digest_algo, $json, true));
 
-    $string = "(request-target): post {$path}\nhost: {$host}\ndate: {$date}\ndigest: SHA-256={$digest}";
+    $string = "(request-target): post {$path}\nhost: {$host}\ndate: {$date}\ndigest: {$digest_label}={$digest}";
     openssl_sign($string, $signature, openssl_get_privatekey(file_get_contents($key_path)), OPENSSL_ALGO_SHA256);
 
     return http('POST', $url, $send_body ?? $json, [
         'Host: ' . $host,
         'Date: ' . $date,
-        'Digest: SHA-256=' . $digest,
+        'Digest: ' . $digest_label . '=' . $digest,
         'Content-Type: application/activity+json',
         'Signature: keyId="' . $key_id . '",algorithm="rsa-sha256",'
             . 'headers="(request-target) host date digest",signature="' . base64_encode($signature) . '"',
@@ -234,10 +235,14 @@ section('Routing');
 
 $r = expect('profile page', 200, http('GET', "{$instance}/"));
 check('profile shows handle', true, str_contains($r[2], 'alice@' . parse_url($instance, PHP_URL_HOST) . ':' . parse_url($instance, PHP_URL_PORT)));
+check('profile page sends a CSP', true,
+    str_contains(implode(',', $r[1]['content-security-policy'] ?? []), "default-src 'none'"));
 expect('@handle page', 200, http('GET', "{$instance}/@alice"));
 expect('unknown path', 404, http('GET', "{$instance}/nope"));
 expect('fonts served in dev', 200, http('GET', "{$instance}/fonts/anton-latin.woff2"));
 expect('sys/ not served in dev', 404, http('GET', "{$instance}/sys/private.pem"));
+expect('scripts not served in dev', 404, http('GET', "{$instance}/scripts/ops/backup.sh"));
+expect('templates not served in dev', 404, http('GET', "{$instance}/templates/panel.php"));
 $r = expect('fonts served via router', 200, http('GET', "{$instance}/ap/fonts/anton-latin.woff2"));
 check('font content type', true, str_contains(implode(',', $r[1]['content-type'] ?? []), 'font/woff2'));
 expect('font traversal blocked', 404, http('GET', "{$instance}/ap/fonts/..%2Fprivate.pem"));
@@ -249,6 +254,14 @@ check('handle from plain path', '@bob@example.com', \SUFI\actor_handle('https://
 check('handle from mastodon path', '@lin@mastodon.social', \SUFI\actor_handle('https://mastodon.social/@lin'));
 check('preferred username wins', '@real@example.com', \SUFI\actor_handle('https://example.com/@alias', ['preferredUsername' => 'real']));
 check('handle keeps port', '@bob@127.0.0.1:8000', \SUFI\actor_handle('http://127.0.0.1:8000/u/bob'));
+
+// Outbound delivery targets are remote-controlled; the fetch guard applies to
+// them too, not just to actor lookups.
+$GLOBALS['allow_private_fetch'] = false;
+check('fetch guard rejects plain http', null, \SUFI\fetch_allowed_url('http://example.com/ap/actor'));
+check('fetch guard rejects private addresses', null, \SUFI\fetch_allowed_url('https://127.0.0.1/ap/actor'));
+check('fetch guard rejects metadata addresses', null, \SUFI\fetch_allowed_url('https://169.254.169.254/latest/meta-data'));
+$GLOBALS['allow_private_fetch'] = true;
 
 // ── API auth ──────────────────────────────────────────────────────────────────
 
@@ -301,12 +314,20 @@ $private = json_body($r)['object'];
 check('private post audience', ["{$instance}/ap/followers"], $private['to'] ?? null);
 check('private post cc empty', [], $private['cc'] ?? null);
 
+$r = expect('outbox after private post', 200, http('GET', "{$instance}/ap/outbox"));
+check('private post is not in the outbox', 2, json_body($r)['totalItems'] ?? null);
+expect('private post URL is not publicly fetchable', 404, http('GET', (string) $private['id']));
+
 $r = expect('unlisted post', 200, post("{$instance}/ap/post", [
     'content' => 'unlisted', 'visibility' => 'unlisted', 'password' => 'testpass',
 ]));
 $unlisted = json_body($r)['object'];
 check('unlisted post to followers', ["{$instance}/ap/followers"], $unlisted['to'] ?? null);
 check('unlisted post cc public', ['https://www.w3.org/ns/activitystreams#Public'], $unlisted['cc'] ?? null);
+expect('unlisted post URL is public', 200, http('GET', (string) $unlisted['id']));
+
+$r = expect('outbox after unlisted post', 200, http('GET', "{$instance}/ap/outbox"));
+check('unlisted post is not enumerated in the outbox', 2, json_body($r)['totalItems'] ?? null);
 
 // The public profile page is readable by anyone, so it must not leak these.
 $r = expect('profile page after visibility posts', 200, http('GET', "{$instance}/"));
@@ -319,6 +340,10 @@ $r = expect('post with content warning', 200, post("{$instance}/ap/post", [
 $cw = json_body($r)['object'];
 check('content warning summary', true, str_contains((string) ($cw['summary'] ?? ''), 'spoilers ahead'));
 check('content warning sensitive', true, $cw['sensitive'] ?? null);
+
+$r = expect('profile page with a content warning', 200, http('GET', "{$instance}/"));
+check('content warning is collapsed on the profile', true,
+    str_contains($r[2], '<details class="cw">') && str_contains($r[2], 'reveal entry'));
 
 $r = post("{$instance}/ap/post", ['content' => 'x', 'visibility' => 'secret', 'password' => 'testpass']);
 check('invalid visibility rejected', 400, $r[0]);
@@ -345,6 +370,12 @@ check('hashtag tag href', "{$instance}/tags/hola", $by_name['#Hola']['href'] ?? 
 $r = expect('tag page', 200, http('GET', "{$instance}/tags/hola"));
 check('tag page lists the post', true, str_contains($r[2], 'Hola'));
 
+$r = expect('post with unicode hashtag', 200, post("{$instance}/ap/post", [
+    'content' => 'accented #café', 'password' => 'testpass',
+]));
+$r = expect('unicode tag page', 200, http('GET', "{$instance}/tags/caf%C3%A9"));
+check('unicode tag page lists the post', true, str_contains($r[2], 'café'));
+
 $r = expect('update post', 200, post("{$instance}/ap/post/{$guid}", ['action' => 'update', 'content' => 'edited', 'password' => 'testpass']));
 check('update activity type', 'Update', json_body($r)['type'] ?? null);
 $r = expect('fetch updated post', 200, http('GET', "{$instance}/ap/post/{$guid}"));
@@ -364,7 +395,7 @@ $total      = (int) ($collection['totalItems'] ?? 0);
 check('collection type', 'OrderedCollection', $collection['type'] ?? null);
 check('collection first page', true, str_ends_with((string) ($collection['first'] ?? ''), '?page=true'));
 check('collection last page', true, str_contains((string) ($collection['last'] ?? ''), 'max_id='));
-check('total matches database', count(db($db_path, 'SELECT * FROM Post')), $total);
+check('total counts public posts', count(db($db_path, "SELECT * FROM Post WHERE visibility = 'public'")), $total);
 
 $url   = $collection['first'];
 $items = 0;
@@ -413,6 +444,7 @@ check('panel rendered', true, str_contains($r[2], 'id="compose"'));
 check('panel BASE is instance root', true, str_contains($r[2], 'const BASE = ' . json_encode($instance)));
 $csrf = token($r[2]);
 check('panel exposes csrf token', true, $csrf !== null);
+expect('private post URL with a session', 200, http('GET', (string) $private['id'], null, [], $jar));
 check('every tab button has an id', true,
     str_contains($r[2], 'id="tab-posts"') && str_contains($r[2], 'id="tab-timeline"')
     && str_contains($r[2], 'id="tab-inbox"')
@@ -553,6 +585,15 @@ no('timeline parent tag leaked', tlOut.includes('<b>'));
 no('timeline parent double escaped', tlOut.includes('&amp;lt;'));
 no('timeline reply context missing', !tlOut.includes('replying to'));
 no('timeline parent excerpt missing', !tlOut.includes('salt &amp; pepper'));
+
+// Escaping alone does not neutralise a javascript: URI; hrefs must be http(s).
+const jsItem = {
+    id: 51, kind: 'reply', actor_uri: 'javascript:alert(1)', actor_handle: 'js@evil.example',
+    object_uri: 'javascript:alert(2)', reply_to: 'javascript:alert(3)',
+    preview: 'hello', created_at: '2026-11-24 09:00:00', is_read: 1, has_children: false,
+};
+const jsOut = renderInboxItem(jsItem) + renderTimelineItem(jsItem) + renderInboxReply(jsItem, 0);
+no('javascript href survived', /href="javascript:/i.test(jsOut));
 
 if (failures.length) {
     console.error('fixture failures: ' + failures.join('; '));
@@ -728,6 +769,9 @@ expect('garbage signature', 401, http('POST', $inbox, json_encode($follow), [
     'Signature: keyId="x",algorithm="rsa-sha256",headers="(request-target)",signature="AAAA"',
 ]));
 
+// A digest algorithm we do not implement must be a clean 401, not a 500.
+expect('unsupported digest algorithm', 401, sign_post($inbox, $follow, $key, $keyId, null, 'md5', 'MD5'));
+
 // Signed over the original body, but a different body is sent: digest must fail.
 expect('tampered body', 401, sign_post($inbox, $follow, $key, $keyId,
     json_encode(['type' => 'Like', 'actor' => $actorU, 'object' => "{$instance}/ap/actor"])));
@@ -748,6 +792,20 @@ section('Inbox: signed Follow, Like, Create, Undo');
 expect('signed Follow', 202, sign_post($inbox, $follow, $key, $keyId));
 check('follower stored', 1, count(db($db_path, 'SELECT * FROM Follower')));
 check('Accept delivered to follower', true, str_contains((string) file_get_contents($rlog), '"type":"Accept"'));
+
+// A different actor must not be able to accept a Follow sent to someone else.
+db($db_path, "INSERT INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
+    ["{$remote}/u/carol", "{$remote}/inbox", '{}', 'carol-follow-1']);
+expect('Accept from the wrong actor is ignored', 202, sign_post($inbox, [
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id'       => "{$actorU}#accepts/foreign",
+    'type'     => 'Accept',
+    'actor'    => $actorU,
+    'object'   => ['id' => 'carol-follow-1', 'type' => 'Follow', 'actor' => "{$remote}/u/carol", 'object' => "{$instance}/ap/actor"],
+], $key, $keyId));
+check('foreign follow stays pending', 'pending',
+    db($db_path, 'SELECT state FROM Following WHERE actor_uri = ?', ["{$remote}/u/carol"])[0]['state'] ?? null);
+db($db_path, 'DELETE FROM Following WHERE actor_uri = ?', ["{$remote}/u/carol"]);
 
 // The panel should show a readable handle, not the raw actor URI.
 $r = expect('people after follow', 200, http('GET', "{$instance}/ap/people",
@@ -1296,8 +1354,8 @@ check('follow marked accepted', 'accepted',
     db($db_path, 'SELECT state FROM Following WHERE follow_id = ?', [$accept_id])[0]['state'] ?? null);
 
 $reject_id = "{$actorU}#follows/reject-1";
-db($db_path, "INSERT INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
-    ["{$actorU}#other", "{$remote}/inbox", '{}', $reject_id]);
+db($db_path, "INSERT OR REPLACE INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
+    [$actorU, "{$remote}/inbox", '{}', $reject_id]);
 
 expect('signed Reject', 202, sign_post($inbox, [
     '@context' => 'https://www.w3.org/ns/activitystreams',
@@ -1328,6 +1386,20 @@ expect('undo by activity id', 202, sign_post($inbox, [
     'object'   => $undo_follow_id,
 ], $key, $keyId));
 check('undo-by-id removed follower', 0, count(db($db_path, 'SELECT * FROM Follower')));
+
+// An actor must not be able to undo someone else's Follow by quoting its id.
+db($db_path, "INSERT OR REPLACE INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, '{}', ?, 'pending')",
+    ["{$remote}/u/carol", "{$remote}/inbox", 'carol-follow-foreign']);
+expect('foreign undo-by-id', 202, sign_post($inbox, [
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id'       => "{$actorU}#undos/foreign",
+    'type'     => 'Undo',
+    'actor'    => $actorU,
+    'object'   => 'carol-follow-foreign',
+], $key, $keyId));
+check('foreign following preserved', 1,
+    count(db($db_path, 'SELECT * FROM Following WHERE follow_id = ?', ['carol-follow-foreign'])));
+db($db_path, 'DELETE FROM Following WHERE follow_id = ?', ['carol-follow-foreign']);
 
 section('Account moves');
 
@@ -1637,6 +1709,16 @@ check('backup is a sqlite database', true, $backups && (new PDO('sqlite:' . $bac
 exec('bash ' . escapeshellarg($root_dir . '/scripts/ops/restore.sh') . ' ' . escapeshellarg($backups[0]) . ' --yes 2>&1', $out, $code);
 check('restore exits cleanly', 0, $code);
 check('restore brought posts back', $posts_before, count(db($db_path, 'SELECT * FROM Post')));
+
+// ── API password rate limiting ────────────────────────────────────────────────
+
+section('API password rate limiting');
+
+for ($i = 0; $i < 5; $i++) {
+    post("{$instance}/ap/post", ['content' => 'x', 'password' => 'wrong-' . $i]);
+}
+$r = post("{$instance}/ap/post", ['content' => 'x', 'password' => 'testpass']);
+check('password API is throttled too', 401, $r[0]);
 
 // ── login rate limiting (last: it locks the IP out for a while) ───────────────
 

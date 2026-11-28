@@ -120,3 +120,5 @@ See `deploy/` for Apache and Nginx configuration examples.
 7. **Schema changes need a migration.** Bump `SCHEMA_VERSION` in `sys/database.php` and add the step inside `init_schema()`; never edit old migration steps.
 8. **Run `./scripts/test.sh` before touching production.** It covers discovery, posting, panel auth, inbox signature rejection and delivery. Not shipping untested federation changes matters more here than in a normal app: a broken signature check can silently defederate you.
 9. **The panel CSP must keep `font-src 'self'`.** The theme's self-hosted fonts fail silently without it (default-src 'none' blocks them).
+10. **Every outbound URL goes through `fetch_allowed_url()`.** Remote actor documents control inbox and key URLs; sending or fetching without the HTTPS/public-IP guard turns the server into an SSRF proxy.
+11. **Public surfaces must honor visibility.** Profile, tag pages, `/ap/outbox` and anonymous `/ap/post/{guid}` expose public posts only; private posts need a panel session. Regressions here leak followers-only writing.

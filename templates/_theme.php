@@ -297,7 +297,7 @@ button:focus-visible, a:focus-visible {
 }
 .btn.danger { border-color: var(--danger); color: var(--danger); }
 .btn.danger:hover { background: var(--danger); border-color: var(--danger); color: var(--paper); }
-.btn.small { font-size: .6rem; padding: .22rem .5rem; letter-spacing: .1em; }
+.btn.small { font-size: .64rem; padding: .24rem .55rem; letter-spacing: .1em; }
 
 /* ── section nav: flat mono tabs, accent underline on the active one ────── */
 
@@ -350,10 +350,7 @@ button:focus-visible, a:focus-visible {
     gap: .4rem;
     flex-wrap: wrap;
     margin-top: .5rem;
-    opacity: .65;
-    transition: opacity .12s ease;
 }
-.entry:hover .entry-actions, .entry:focus-within .entry-actions { opacity: 1; }
 
 @media (max-width: 640px) {
     .entry { grid-template-columns: 1fr; gap: .35rem; }
@@ -371,6 +368,24 @@ button:focus-visible, a:focus-visible {
 .empty { color: var(--ink-soft); font-style: italic; padding: 1.25rem 0; }
 .muted { color: var(--ink-soft); }
 .center { text-align: center; }
+
+/* Content warnings: hidden until the reader asks for them. */
+.cw summary {
+    cursor: pointer;
+    display: inline-block;
+    font: 700 .62rem/1.5 var(--mono);
+    text-transform: uppercase;
+    letter-spacing: .12em;
+    color: var(--ink-soft);
+    margin-bottom: .2rem;
+}
+.cw summary:hover { color: var(--accent); }
+.cw[open] summary { margin-bottom: .5rem; }
+
+@media (max-width: 560px) {
+    .tabs { gap: .85rem; }
+    .tab { font-size: .62rem; letter-spacing: .08em; }
+}
 
 .colophon {
     display: flex;

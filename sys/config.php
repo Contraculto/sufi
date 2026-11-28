@@ -55,6 +55,13 @@ $inbox_retention_days = 90;
 $session_lifetime     = 43200;
 $login_max_attempts   = 5;
 
+// Inbox requests allowed per source IP per minute (0 disables). The inbox is
+// public, so this bounds the work an unauthenticated flood can cause.
+$inbox_rate_limit = 120;
+
+// Inbox payloads larger than this are rejected before they are parsed.
+$max_activity_bytes = 1048576;
+
 // RSA private key — generate with:
 //   openssl genrsa -out sys/private.pem 2048
 // Then extract public key:
@@ -67,5 +74,20 @@ if (!is_dir($log_dir)) { @mkdir($log_dir, 0750, true); }
 $directories = ['logs' => $log_dir];
 
 // ── Parse incoming request body ───────────────────────────────────────────────
+// A general ceiling before php://input is read; uploads get headroom for the
+// multipart wrapper, and the inbox has a tighter limit below.
+$max_request_bytes = (int) ($max_request_bytes
+    ?? max(12 * 1024 * 1024, (int) ($max_upload_bytes ?? 0) + 1024 * 1024));
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+    && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > $max_request_bytes) {
+    http_response_code(413);
+    die('Payload too large');
+}
+if (str_contains((string) ($_SERVER['REQUEST_URI'] ?? ''), '/ap/inbox')
+    && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > (int) ($max_activity_bytes ?? 1048576)) {
+    http_response_code(413);
+    die('Payload too large');
+}
+
 $input = file_get_contents('php://input');
 $body  = json_decode($input, true) ?? [];

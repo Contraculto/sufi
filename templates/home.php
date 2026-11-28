@@ -82,6 +82,8 @@ header('Content-Type: text/html; charset=utf-8');
     <p class="epigraph"><?= htmlspecialchars(\SUFI\Templates\theme_epigraph()) ?></p>
   </header>
 
+  <main>
+
   <?php if ($summary !== ''): ?>
   <p class="lede"><?= nl2br(htmlspecialchars($summary)) ?></p>
   <?php else: ?>
@@ -115,6 +117,10 @@ header('Content-Type: text/html; charset=utf-8');
           <?php if ($cwd !== ''): ?><span class="kind">cw · <?= htmlspecialchars($cwd) ?></span><?php endif; ?>
         </div>
         <div class="entry-body">
+          <?php if ($cwd !== ''): ?>
+          <details class="cw">
+            <summary>reveal entry</summary>
+          <?php endif; ?>
           <?= \SUFI\format_content((string) $post['content']) ?>
           <?php foreach ($atts as $att):
               $url = is_array($att) ? (string) ($att['url'] ?? '') : '';
@@ -126,6 +132,9 @@ header('Content-Type: text/html; charset=utf-8');
             <?php if ($desc !== ''): ?><figcaption><?= htmlspecialchars($desc) ?></figcaption><?php endif; ?>
           </figure>
           <?php endforeach; ?>
+          <?php if ($cwd !== ''): ?>
+          </details>
+          <?php endif; ?>
         </div>
       </article>
       <?php endforeach; ?>
@@ -145,6 +154,8 @@ header('Content-Type: text/html; charset=utf-8');
       <a href="<?= htmlspecialchars($base) ?>ap/following">following</a>
     </p>
   </section>
+
+  </main>
 
   <footer class="colophon">
     <span>Written by hand. Published over ActivityPub.</span>

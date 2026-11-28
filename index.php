@@ -31,6 +31,7 @@ if (PHP_SAPI === 'cli-server') {
         && !str_starts_with($static, __DIR__ . DIRECTORY_SEPARATOR . 'sys' . DIRECTORY_SEPARATOR)
         && !str_contains($req_path, '/.')
         && !str_contains(substr($static, strlen(__DIR__)), '/.')
+        && !preg_match('#^/(sys|scripts|tests|docs|deploy|templates)(/|$)#', $req_path)
         && !str_ends_with($static, '.php')) {
         return false;
     }
@@ -52,13 +53,18 @@ $inbox_retention_days = (int) ($inbox_retention_days ?? 90);
 $session_lifetime     = (int) ($session_lifetime ?? 43200);
 $login_max_attempts   = (int) ($login_max_attempts ?? 5);
 $login_window         = (int) ($login_window ?? 900);
+$inbox_rate_limit     = (int) ($inbox_rate_limit ?? 120);
 $remote_scheme        = $remote_scheme ?? 'https';
 
 security_headers();
 
-if (!file_exists(__DIR__ . '/sys/private.pem')) {
+if (!is_string($key_private) || trim($key_private) === '') {
     http_response_code(500);
     die('Missing RSA private key. Generate it with: openssl genrsa -out sys/private.pem 2048');
+}
+if (!@openssl_pkey_get_private($key_private)) {
+    http_response_code(500);
+    die('Invalid RSA private key in sys/private.pem');
 }
 
 $db_handler = System\Database\connect_database();
@@ -74,6 +80,8 @@ System\Database\ensure_actor(
 );
 $user_data  = System\Database\get_user_data($db_handler);
 
+ini_set('session.use_strict_mode', '1');
+ini_set('session.use_only_cookies', '1');
 session_set_cookie_params([
     'httponly' => true,
     'secure'   => $cookie_secure,
@@ -239,11 +247,13 @@ switch ($request) {
                 die();
             }
 
-            $token = (string) ($_POST['csrf_token'] ?? '');
-            $csrf  = !empty($_SESSION['csrf_token']) && hash_equals($_SESSION['csrf_token'], $token);
+            $token = $_POST['csrf_token'] ?? '';
+            $csrf  = is_string($token) && !empty($_SESSION['csrf_token'])
+                && hash_equals($_SESSION['csrf_token'], $token);
             if ($csrf && password_matches($_POST['password'] ?? '')) {
                 rate_limit_clear($limit_key);
                 session_regenerate_id(true);
+                $_SESSION['csrf_token'] = bin2hex(random_bytes(16));
                 $_SESSION['auth'] = true;
                 $_SESSION['seen'] = time();
                 $return = $_SESSION['interact_return'] ?? null;
@@ -252,7 +262,7 @@ switch ($request) {
                     && !str_starts_with($return, '//') ? $return : null;
                 header('Location: ' . ($safe_return ?: $panel_url));
             } else {
-                rate_limit_hit($limit_key);
+                rate_limit_hit($limit_key, $login_window);
                 header('Location: ' . $panel_url . '?error=1');
             }
             die();
@@ -264,8 +274,9 @@ switch ($request) {
     default:
         if ($request === "/@{$username}" || $request === "/{$username}" || $request === "/") {
             require __DIR__ . "/templates/home.php";
-        } elseif (preg_match('#^/tags/([\p{L}\p{N}_-]{1,64})$#u', $request, $m)) {
-            tag_page($m[1]);
+        } elseif (preg_match('#^/tags/([^/]{1,255})$#', $request, $m)
+            && preg_match('#^[\p{L}\p{N}_-]{1,64}$#u', rawurldecode($m[1]))) {
+            tag_page(rawurldecode($m[1]));
         } elseif (preg_match('#^/ap/media/([a-f0-9]{32}(?:\.thumb)?\.(?:jpg|png|gif|webp))$#', $request, $m)) {
             serve_media($m[1]);
         } elseif (preg_match('#^/ap/fonts/([a-z0-9-]+\.woff2)$#', $request, $m)) {
@@ -292,7 +303,19 @@ switch ($request) {
 // ════════════════════════════════════════════════════════════════════════════════
 
 function inbox() {
-    global $body, $db_handler, $base_url;
+    global $body, $db_handler, $base_url, $inbox_rate_limit;
+
+    // The inbox is public: cap unauthenticated work per source address so a
+    // flood of unsigned requests cannot turn into unbounded key fetches.
+    $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+    if ($inbox_rate_limit > 0 && $ip !== '') {
+        $limit_key = 'inbox:' . $ip;
+        if (rate_limit_count($limit_key, 60) >= $inbox_rate_limit) {
+            http_response_code(429);
+            die();
+        }
+        rate_limit_hit($limit_key, 60);
+    }
 
     $type      = $body["type"]  ?? null;
     $actor_uri = $body["actor"] ?? null;
@@ -327,8 +350,16 @@ function inbox() {
             if ($object_uri === $actor_uri) {
                 System\Database\remove_follower($db_handler, $actor_uri);
                 System\Database\remove_following($db_handler, $actor_uri);
+                // The account is gone: its timeline/inbox rows and likes go too.
+                System\Database\run($db_handler, "DELETE FROM InboxItem WHERE actor_uri = ?", [$actor_uri]);
+                System\Database\run($db_handler, "DELETE FROM Like WHERE actor_uri = ?", [$actor_uri]);
             }
-            System\Database\remove_likes_for_object($db_handler, $object_uri);
+            // Only delete an object's likes when the signer plausibly owns the
+            // object; a stranger's Delete must not clear someone else's likes.
+            $owner_prefix = rtrim($actor_uri, '/') . '/';
+            if ($object_uri === $actor_uri || str_starts_with($object_uri, $owner_prefix)) {
+                System\Database\remove_likes_for_object($db_handler, $object_uri);
+            }
         }
 
         http_response_code(202);
@@ -340,7 +371,7 @@ function inbox() {
         $object = $body["object"] ?? null;
         if (is_array($object) && ($object["id"] ?? null) === $actor_uri) {
             $inbox = $object["endpoints"]["sharedInbox"] ?? $object["inbox"] ?? null;
-            if (is_string($inbox) && $inbox !== '') {
+            if (is_string($inbox) && preg_match('#^https?://#i', $inbox)) {
                 $json = json_encode($object);
                 System\Database\refresh_follower($db_handler, $actor_uri, $inbox, $json);
                 System\Database\refresh_following($db_handler, $actor_uri, $inbox, $json);
@@ -357,11 +388,15 @@ function inbox() {
     // Account moved to a new actor: carry followers/following over.
     if ($type === "Move") {
         $target = $body["target"] ?? null;
-        if (is_string($target) && $target !== '' && $target !== $actor_uri) {
+        $moved  = $body["object"] ?? null;
+        $moved  = is_array($moved) ? ($moved["id"] ?? null) : $moved;
+        if (is_string($target) && $target !== '' && $target !== $actor_uri
+            && $moved === $actor_uri) {
+            // Only a move of the signing actor itself may carry its follows.
             $doc   = getDataFromURl($target);
             $inbox = is_array($doc) ? ($doc["endpoints"]["sharedInbox"] ?? $doc["inbox"] ?? null) : null;
 
-            if (is_string($inbox) && $inbox !== '') {
+            if (is_string($inbox) && preg_match('#^https?://#i', $inbox)) {
                 $following = System\Database\get_following_actor($db_handler, $actor_uri);
                 if ($following) {
                     System\Database\add_following($db_handler, $target, $inbox, $doc,
@@ -385,8 +420,12 @@ function inbox() {
         $object    = $body["object"] ?? null;
         $follow_id = is_array($object) ? ($object["id"] ?? null) : (is_string($object) ? $object : null);
 
-        if (is_string($follow_id) && $follow_id !== ''
-            && System\Database\get_following_by_follow_id($db_handler, $follow_id)) {
+        $pending = is_string($follow_id) && $follow_id !== ''
+            ? System\Database\get_following_by_follow_id($db_handler, $follow_id)
+            : null;
+
+        // Only the actor we sent the Follow to may accept or reject it.
+        if ($pending && ($pending["actor_uri"] ?? "") === $actor_uri) {
             if ($type === "Accept") {
                 System\Database\set_following_state($db_handler, $follow_id, 'accepted');
             } else {
@@ -439,24 +478,27 @@ function inbox() {
                        ?? $actor_data["inbox"]
                        ?? null;
 
-        if (!$follower_inbox) {
+        if (!is_string($follower_inbox) || !preg_match('#^https?://#i', $follower_inbox)) {
             http_response_code(400);
             die();
         }
 
+        $follow_id = $body["id"] ?? null;
+        $follow_id = is_string($follow_id) ? $follow_id : null;
+
         System\Database\add_follower(
-            $db_handler, $actor_uri, $follower_inbox, $actor_data ?? [], $body["id"] ?? null
+            $db_handler, $actor_uri, $follower_inbox, $actor_data ?? [], $follow_id
         );
 
         $guid    = uuid();
         $message = [
             "@context" => "https://www.w3.org/ns/activitystreams",
-            "id"       => "{$base_url}{$guid}",
+            "id"       => "{$base_url}ap/activity/{$guid}",
             "type"     => "Accept",
             "actor"    => "{$base_url}ap/actor",
             "object"   => [
                 "@context" => "https://www.w3.org/ns/activitystreams",
-                "id"       => $body["id"] ?? null,
+                "id"       => $follow_id,
                 "type"     => "Follow",
                 "actor"    => $actor_uri,
                 "object"   => "{$base_url}ap/actor",
@@ -469,10 +511,9 @@ function inbox() {
     }
 
     if ($type === "Undo") {
-        if (!System\Database\get_follower($db_handler, $actor_uri)) {
-            http_response_code(202);
-            die();
-        }
+        // undo() only touches the signing actor's own records (a Follow it
+        // sent, or a Like it made), so a follower check would wrongly ignore
+        // Undo(Like) from someone who liked a post without following.
         undo($body);
         http_response_code(202);
         die();
@@ -548,7 +589,7 @@ function inbox_items() {
 
     $next = ($more && $items) ? (int) $items[count($items) - 1]['id'] : null;
 
-    // Mark after reading, so the panel still sees what was unread.
+    // Mark after selecting, so this first response still shows what was new.
     if (!empty($_GET['mark_read'])) {
         System\Database\mark_inbox_read($db_handler);
     }
@@ -725,6 +766,7 @@ function inbox_enrich_item(array $row) {
     $row['kind']     = inbox_kind((string) $row['type'], $data);
     $row['reply_to'] = inbox_reply_to($data);
     $row['preview']  = inbox_preview($data);
+    $row['cw']       = inbox_cw($data);
     return $row;
 }
 
@@ -811,21 +853,34 @@ function tag_page($tag) {
     </div>
   </header>
 
+  <main>
+
   <?php if (!$posts): ?>
     <div class="empty">Nobody has used this hashtag yet. You could be the first.</div>
   <?php else: ?>
   <div class="ledger">
-    <?php foreach ($posts as $post): ?>
+    <?php foreach ($posts as $post): $cwd = trim((string) ($post['summary'] ?? '')); ?>
     <article class="entry">
       <div class="entry-meta">
         <time datetime="<?= htmlspecialchars((string) $post['published']) ?>"><?= htmlspecialchars(Templates\theme_date((string) $post['published'], '—')) ?></time>
         <?php if ($post['in_reply'] ?? null): ?><span class="kind">↳ reply</span><?php endif; ?>
+        <?php if ($cwd !== ''): ?><span class="kind">cw · <?= htmlspecialchars($cwd) ?></span><?php endif; ?>
       </div>
-      <div class="entry-body"><?= format_content((string) $post['content']) ?></div>
+      <div class="entry-body">
+        <?php if ($cwd !== ''): ?>
+        <details class="cw"><summary>reveal entry</summary>
+        <?php endif; ?>
+        <?= format_content((string) $post['content']) ?>
+        <?php if ($cwd !== ''): ?>
+        </details>
+        <?php endif; ?>
+      </div>
     </article>
     <?php endforeach; ?>
   </div>
   <?php endif; ?>
+
+  </main>
 
   <footer class="colophon">
     <span>Everything here is public and federated.</span>
@@ -867,6 +922,7 @@ function inbox_reply_to(array $data) {
     $object = $data['object'] ?? null;
     if (!is_array($object)) { return null; }
     $in_reply_to = $object['inReplyTo'] ?? null;
+    if (is_array($in_reply_to)) { $in_reply_to = $in_reply_to['id'] ?? null; }
     return is_string($in_reply_to) && $in_reply_to !== '' ? $in_reply_to : null;
 }
 
@@ -877,6 +933,21 @@ function inbox_preview(array $data) {
 
     $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     return mb_substr(trim(preg_replace('/\s+/', ' ', $text) ?? ''), 0, 300);
+}
+
+/**
+ * Content-warning text for a sensitive remote object, or '' when there is
+ * nothing to hide. Local posts use the stored summary column instead.
+ */
+function inbox_cw(array $data) {
+    $object = $data['object'] ?? null;
+    if (!is_array($object) || empty($object['sensitive'])) { return ''; }
+
+    $summary = $object['summary'] ?? '';
+    if (!is_string($summary) || $summary === '') { return ''; }
+
+    $text = html_entity_decode(strip_tags($summary), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    return mb_substr(trim(preg_replace('/\s+/', ' ', $text) ?? ''), 0, 200);
 }
 
 /**
@@ -1043,7 +1114,10 @@ function show_post($guid) {
     global $db_handler;
 
     $post = System\Database\get_post($db_handler, $guid);
-    if (!$post) {
+    // Followers-only posts are not anonymously fetchable, matching the rest
+    // of the public surface (profile, tags, outbox). Followers receive the
+    // Note through delivery, so they keep their copy.
+    if (!$post || (($post['visibility'] ?? 'public') === 'private' && !panel_auth())) {
         http_response_code(404);
         echo "Not found";
         return;
@@ -1085,12 +1159,14 @@ function delete_post_endpoint($guid) {
         http_response_code(404); echo "Not found"; return;
     }
 
+    $audience = post_audience((string) ($post['visibility'] ?? 'public'));
     $activity = [
         "@context" => "https://www.w3.org/ns/activitystreams",
         "id"       => "{$base_url}ap/activity/" . uuid(),
         "type"     => "Delete",
         "actor"    => "{$base_url}ap/actor",
-        "to"       => ["https://www.w3.org/ns/activitystreams#Public"],
+        "to"       => $audience['to'],
+        "cc"       => $audience['cc'],
         "object"   => "{$base_url}ap/post/{$guid}",
     ];
     sendToFollowers($activity);
@@ -1192,7 +1268,7 @@ function deliver_follow(string $profileUrl, string $profileInbox, array $profile
 
     $message = [
         "@context" => "https://www.w3.org/ns/activitystreams",
-        "id"       => "{$base_url}" . uuid(),
+        "id"       => "{$base_url}ap/activity/" . uuid(),
         "type"     => "Follow",
         "actor"    => "{$base_url}ap/actor",
         "object"   => $profileUrl,
@@ -1267,7 +1343,7 @@ function action_users() {
     if ($action === "Unfollow") {
         $message = [
             "@context" => "https://www.w3.org/ns/activitystreams",
-            "id"       => "{$base_url}{$guid}",
+            "id"       => "{$base_url}ap/activity/{$guid}",
             "type"     => "Undo",
             "actor"    => $actor_url,
             "object"   => ["type" => "Follow", "actor" => $actor_url, "object" => $profileUrl],
@@ -1275,7 +1351,7 @@ function action_users() {
     } elseif ($action === "Block") {
         $message = [
             "@context" => "https://www.w3.org/ns/activitystreams",
-            "id"       => "{$base_url}{$guid}",
+            "id"       => "{$base_url}ap/activity/{$guid}",
             "type"     => "Block",
             "actor"    => $actor_url,
             "object"   => $profileUrl,
@@ -1284,7 +1360,7 @@ function action_users() {
     } else {
         $message = [
             "@context" => "https://www.w3.org/ns/activitystreams",
-            "id"       => "{$base_url}{$guid}",
+            "id"       => "{$base_url}ap/activity/{$guid}",
             "type"     => "Undo",
             "actor"    => $actor_url,
             "object"   => ["type" => "Block", "actor" => $actor_url, "object" => $profileUrl],
@@ -1311,19 +1387,24 @@ function action_users() {
 // ════════════════════════════════════════════════════════════════════════════════
 
 function remote_follow() {
+    global $base_url;
+
     $uri = $_GET['uri'] ?? null;
-    if (!$uri) {
+    if (!is_string($uri) || trim($uri) === '') {
         http_response_code(400);
         echo "Missing uri parameter";
         return;
     }
 
-    $parts = explode('@', ltrim($uri, '@'));
-    if (count($parts) === 2) {
-        $remote_server = $parts[1];
-        global $base_url;
-        $actor_url = urlencode("{$base_url}ap/actor");
-        header("Location: https://{$remote_server}/authorize_interaction?uri={$actor_url}");
+    $parts = explode('@', ltrim(trim($uri), '@'));
+    $host  = $parts[1] ?? '';
+
+    // The host becomes a redirect target: keep it to a bare hostname or IP
+    // (with an optional port), never a path, query or protocol-relative URL.
+    if (count($parts) === 2 && $parts[0] !== ''
+        && preg_match('/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/', $host)) {
+        $actor_url = rawurlencode("{$base_url}ap/actor");
+        header("Location: https://{$host}/authorize_interaction?uri={$actor_url}");
         die();
     }
 
@@ -1409,6 +1490,8 @@ function authorize_interaction() {
     </div>
   </header>
 
+  <main>
+
   <div class="ledger">
     <form method="post" action="">
       <input type="hidden" name="csrf_token" value="<?= htmlspecialchars((string) ($_SESSION['csrf_token'] ?? '')) ?>">
@@ -1416,6 +1499,8 @@ function authorize_interaction() {
       <button class="btn primary" type="submit">send follow</button>
     </form>
   </div>
+
+  </main>
 
   <footer class="colophon">
     <span>Everything here is public and federated.</span>
@@ -1435,8 +1520,9 @@ function interact_follow() {
         die();
     }
 
-    $token = (string) ($_POST['csrf_token'] ?? '');
-    if ($token === '' || !hash_equals((string) ($_SESSION['csrf_token'] ?? ''), $token)) {
+    $token = $_POST['csrf_token'] ?? '';
+    if (!is_string($token) || $token === ''
+        || !hash_equals((string) ($_SESSION['csrf_token'] ?? ''), $token)) {
         http_response_code(403);
         echo 'Bad token';
         return;
@@ -1480,9 +1566,10 @@ function interact_error(int $status, string $message) {
       <a class="btn ghost small" href="<?= htmlspecialchars($panel_url) ?>">back to the notebook</a>
     </div>
   </header>
-  <footer class="colophon">
-    <span>Nothing was sent.</span>
-  </footer>
+
+  <main>
+    <div class="ledger"><p class="note">Nothing was sent.</p></div>
+  </main>
 </div>
 </body>
 </html><?php
@@ -1497,19 +1584,23 @@ function undo($message) {
 
     $object      = $message["object"] ?? null;
     $object_type = is_array($object) ? ($object["type"] ?? null) : null;
-    $actor       = is_array($object) ? ($object["actor"] ?? $message["actor"]) : ($message["actor"] ?? null);
+
+    // The verified signer owns the records an Undo may touch. Never trust the
+    // embedded object's actor field: otherwise one actor could undo another's
+    // Follow or Like by quoting its id.
+    $actor = $message["actor"] ?? null;
+    if (!is_string($actor) || $actor === '') { return; }
 
     // Servers may send the Follow/Block activity id instead of the object.
     if (is_string($object) && $object !== '') {
         $follower = System\Database\get_follower_by_follow_id($db_handler, $object);
-        if ($follower) {
-            System\Database\remove_follower($db_handler, $follower['actor_uri']);
+        if ($follower && ($follower['actor_uri'] ?? '') === $actor) {
+            System\Database\remove_follower($db_handler, $actor);
         }
-        System\Database\remove_following_by_follow_id($db_handler, $object);
-        return;
-    }
-
-    if (!is_string($actor) || $actor === '') {
+        $following = System\Database\get_following_by_follow_id($db_handler, $object);
+        if ($following && ($following['actor_uri'] ?? '') === $actor) {
+            System\Database\remove_following_by_follow_id($db_handler, $object);
+        }
         return;
     }
 
@@ -1585,6 +1676,14 @@ function verifyHTTPSignature() {
 
     $signed_headers = preg_split('/\s+/', strtolower(trim($parts["headers"])));
 
+    // The date must be covered by the signature, otherwise an old signature
+    // can be replayed with a fresh Date header and pass the drift check.
+    foreach (["(request-target)", "host", "date"] as $required) {
+        if (!in_array($required, $signed_headers, true)) {
+            return $fail("UnsignedHeader", $required);
+        }
+    }
+
     if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST") {
         if (!isset($headers["digest"])) {
             return $fail("NoDigest");
@@ -1596,8 +1695,13 @@ function verifyHTTPSignature() {
         $algo = match (strtoupper($digest_algorithm)) {
             "SHA-256", "HS2019" => "sha256",
             "SHA-512"           => "sha512",
-            default             => strtolower($digest_algorithm),
+            default             => null,
         };
+        // Never hand an attacker-chosen name to hash(): unknown algorithms
+        // throw a ValueError and turn a bad request into a 500.
+        if ($algo === null) {
+            return $fail("DigestAlgo", $digest_algorithm);
+        }
         if (!hash_equals(base64_encode(hash($algo, $input, true)), $digest_hash)) {
             return $fail("DigestFail");
         }
@@ -1644,6 +1748,20 @@ function verify_rfc9421($headers, $actor_uri, callable $fail) {
     $alg    = preg_match('/alg="([^"]+)"/', $rest, $am) ? $am[1] : 'rsa-v1_5-sha256';
     if ($key_id === '') {
         return $fail("NoKeyId", $input_hdr);
+    }
+
+    // Require the signature to cover the request target and the body digest;
+    // otherwise a valid signature can be replayed against another endpoint or
+    // with different content.
+    if (!in_array("@method", $components, true)
+        || (!in_array("@path", $components, true) && !in_array("@target-uri", $components, true))
+        || (!in_array("host", $components, true) && !in_array("@authority", $components, true)
+            && !in_array("@target-uri", $components, true))) {
+        return $fail("UnsignedTarget", $input_hdr);
+    }
+    if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST"
+        && !in_array("content-digest", $components, true)) {
+        return $fail("NoContentDigest", $input_hdr);
     }
 
     if (!preg_match('/' . preg_quote($label, '/') . '=:([^:]+):/', $sig_hdr, $sm)) {
@@ -1738,7 +1856,7 @@ function nodeinfo() {
         'openRegistrations' => false,
         'usage'             => [
             'users'      => ['total' => 1, 'activeMonth' => 1, 'activeHalfyear' => 1],
-            'localPosts' => System\Database\count_posts($db_handler),
+            'localPosts' => System\Database\count_public_posts($db_handler),
         ],
         'metadata'          => ['nodeName' => $user_data['name'] ?? ''],
     ]);
@@ -2040,7 +2158,7 @@ function attachment_from_url($url) {
 // ════════════════════════════════════════════════════════════════════════════════
 
 function update_profile_endpoint() {
-    global $db_handler;
+    global $db_handler, $base_url;
 
     if (!panel_auth()) { http_response_code(401); echo 'Unauthorized'; return; }
     require_csrf_if_session();
@@ -2066,6 +2184,24 @@ function update_profile_endpoint() {
     }
 
     System\Database\update_actor_profile($db_handler, $name, $summary, $icon);
+
+    // Tell followers about the new name/bio/avatar; remote servers otherwise
+    // keep their cached copy of the actor document until it expires.
+    $actor = json_decode(Templates\actor(System\Database\get_user_data($db_handler)), true);
+    if (is_array($actor)) {
+        unset($actor['@context']);  // outer activity owns the context
+        $followers = "{$base_url}ap/followers";
+        sendToFollowers([
+            "@context" => "https://www.w3.org/ns/activitystreams",
+            "id"       => "{$base_url}ap/activity/" . uuid(),
+            "type"     => "Update",
+            "actor"    => "{$base_url}ap/actor",
+            "to"       => ["https://www.w3.org/ns/activitystreams#Public"],
+            "cc"       => [$followers],
+            "object"   => $actor,
+        ]);
+    }
+
     header('Content-Type: application/json');
     echo json_encode(['ok' => true]);
 }
@@ -2103,8 +2239,12 @@ function request_password(): ?string {
 function password_matches($given) {
     global $password;
 
-    $given = (string) $given;
+    if (!is_string($given)) { return false; }
+
     $stored = (string) $password;
+
+    // An empty configured password would otherwise authenticate every request.
+    if ($stored === '') { return false; }
 
     if (preg_match('/^\$(2[aby]|argon2(id|i))\$/', $stored)) {
         return password_verify($given, $stored);
@@ -2117,6 +2257,11 @@ function security_headers() {
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: no-referrer');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+    // The panel sends its own, slightly looser policy (inline script).
+    header("Content-Security-Policy: default-src 'none'; img-src 'self' data: https:; "
+        . "font-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; "
+        . "form-action 'self'; frame-ancestors 'none'");
 }
 
 /**
@@ -2139,6 +2284,7 @@ function format_content($text, array $mentions = []) {
         function ($m) use ($mentions) {
             $handle = '@' . $m[1] . '@' . $m[2];
             $href   = $mentions[$handle] ?? null;
+            if (is_string($href) && !preg_match('#^https?://#i', $href)) { $href = null; }
             return $href
                 ? '<a href="' . htmlspecialchars($href, ENT_QUOTES) . '" class="mention">' . $handle . '</a>'
                 : $handle;
@@ -2183,7 +2329,7 @@ function post_tags($text) {
                 $href    = $details['profile'] ?? null;
             }
 
-            if (is_string($href) && $href !== '') {
+            if (is_string($href) && preg_match('#^https?://#i', $href)) {
                 $mentions[$handle] = $href;
                 $tags[$handle] = ['type' => 'Mention', 'href' => $href, 'name' => $handle];
             }
@@ -2205,13 +2351,30 @@ function post_tags($text) {
 }
 
 function panel_auth() {
-    global $password;
+    global $login_max_attempts, $login_window;
 
     if (!empty($_SESSION['auth'])) {
         return true;
     }
-    // API/script access: allow a valid password in the request body.
-    return password_matches(request_password());
+
+    // API/script access: allow a valid password in the request body. Wrong
+    // guesses count against the same per-IP budget as the login form, so the
+    // API cannot be used to brute-force around the panel rate limit.
+    $given = request_password();
+    if ($given === null) { return false; }
+
+    $key = 'auth:' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+    if (rate_limit_count($key, $login_window) >= $login_max_attempts) {
+        return false;
+    }
+
+    if (password_matches($given)) {
+        rate_limit_clear($key);
+        return true;
+    }
+
+    rate_limit_hit($key, $login_window);
+    return false;
 }
 
 /**
@@ -2225,7 +2388,8 @@ function require_csrf_if_session() {
         return;
     }
     $token = $_POST['csrf_token'] ?? ($body['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
-    if (empty($_SESSION['csrf_token']) || empty($token) || !hash_equals($_SESSION['csrf_token'], $token)) {
+    if (!is_string($token) || empty($_SESSION['csrf_token'])
+        || !hash_equals($_SESSION['csrf_token'], $token)) {
         http_response_code(403);
         echo "Invalid CSRF token";
         exit;

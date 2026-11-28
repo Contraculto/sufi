@@ -74,7 +74,16 @@ function generate_signed_headers($message, $host, $path, $method) {
 
 /** Deliver one activity now. Returns the HTTP status, or 0 if unreachable. */
 function raw_send($inbox, $message) {
-    $parsed = parse_url((string) $inbox);
+    // An inbox URL comes from a remote actor document. Never let it point the
+    // server at plain HTTP, loopback, private or link-local addresses: that is
+    // an SSRF primitive, not just a federation quirk.
+    $target = fetch_allowed_url($inbox);
+    if ($target === null) {
+        save_log('Delivery.Blocked', (string) $inbox);
+        return 0;
+    }
+
+    $parsed = parse_url($target);
     if (empty($parsed['host'])) { return false; }
 
     $host = $parsed['host'] . (isset($parsed['port']) ? ':' . $parsed['port'] : '');
@@ -90,7 +99,7 @@ function raw_send($inbox, $message) {
         'timeout'         => 10,
     ]]);
 
-    $response = @file_get_contents($inbox, false, $ctx);
+    $response = @file_get_contents($target, false, $ctx);
     $status   = $http_response_header[0] ?? '';
 
     if ($response === false || !preg_match('#^HTTP/\S+\s+(\d{3})#', $status, $m)) {
@@ -165,8 +174,10 @@ function rate_limit_count($key, $window) {
     return count(rate_limit_events($key, $window));
 }
 
-function rate_limit_hit($key) {
-    $hits   = rate_limit_events($key, 86400);
+function rate_limit_hit($key, $window = 3600) {
+    // Prune to the caller's window, not a day: a long-lived file of every
+    // timestamp makes both the file and the next count grow without bound.
+    $hits   = rate_limit_events($key, max(60, (int) $window));
     $hits[] = time();
     @file_put_contents(rate_limit_file($key), json_encode($hits), LOCK_EX);
 }
@@ -245,7 +256,11 @@ function deliver_pending($limit = 25) {
 function fetch_allowed_url($url) {
     global $allow_private_fetch;
 
-    $parts  = parse_url((string) $url);
+    // No whitespace or control characters: they have no business in an actor,
+    // key or inbox URL and could break out of the signed header block.
+    if (!is_string($url) || preg_match('/[\x00-\x20\x7f]/', $url)) { return null; }
+
+    $parts  = parse_url($url);
     $scheme = strtolower($parts['scheme'] ?? '');
 
     if (!in_array($scheme, ['http', 'https'], true)) { return null; }
@@ -260,6 +275,11 @@ function fetch_allowed_url($url) {
 function host_is_public($host) {
     static $seen = [];
     if (isset($seen[$host])) { return $seen[$host]; }
+
+    // A URL host may be an IPv6 literal in brackets; filter_var wants it bare.
+    if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
+        $host = substr($host, 1, -1);
+    }
 
     $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : [];
     if (!$ips) {
@@ -372,21 +392,39 @@ function getUserDetails($handle) {
         return ["profile" => null, "inbox" => null];
     }
     [$follow_name, $follow_server] = $parts;
-    $scheme = $remote_scheme ?? 'https';
 
-    $webfinger     = getDataFromURl("{$scheme}://{$follow_server}/.well-known/webfinger?resource=acct:{$follow_name}@{$follow_server}");
+    // A handle becomes part of a URL: reject names/hosts that could smuggle a
+    // path, query or different host into the WebFinger request.
+    if (!preg_match('/^[\p{L}\p{N}_.-]{1,64}$/u', $follow_name)
+        || !preg_match('/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/', $follow_server)) {
+        return ["profile" => null, "inbox" => null];
+    }
+
+    $scheme = $remote_scheme ?? 'https';
+    $resource = rawurlencode("acct:{$follow_name}@{$follow_server}");
+
+    $webfinger     = getDataFromURl("{$scheme}://{$follow_server}/.well-known/webfinger?resource={$resource}");
     $profile_url   = null;
     $profile_inbox = null;
 
-    foreach ($webfinger["links"] ?? [] as $link) {
+    $links = is_array($webfinger["links"] ?? null) ? $webfinger["links"] : [];
+    foreach ($links as $link) {
+        if (!is_array($link)) { continue; }
         if (($link["rel"] ?? '') === "self")        { $profile_url = $link["href"] ?? null; }
         if (($link["rel"] ?? '') === "inbox")       { $profile_inbox = $link["href"] ?? null; }
         if (($link["rel"] ?? '') === "sharedInbox") { $profile_inbox = $link["href"] ?? null; }
     }
 
+    // A WebFinger document is remote-controlled: never keep a non-HTTP URL as
+    // a profile or inbox, or it ends up in links and delivery targets.
+    $http = fn($url): bool => is_string($url) && preg_match('#^https?://#i', $url);
+    $profile_url   = $http($profile_url) ? $profile_url : null;
+    $profile_inbox = $http($profile_inbox) ? $profile_inbox : null;
+
     if (!$profile_inbox && $profile_url) {
         $profile       = getDataFromURl($profile_url);
         $profile_inbox = $profile["endpoints"]["sharedInbox"] ?? $profile["inbox"] ?? null;
+        $profile_inbox = $http($profile_inbox) ? $profile_inbox : null;
     }
 
     return ["profile" => $profile_url, "inbox" => $profile_inbox];

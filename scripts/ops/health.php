@@ -46,6 +46,12 @@ $report('database', true, "{$posts} posts, {$followers} followers");
 $uploads = $root . '/sys/uploads';
 $report('uploads', is_dir($uploads) ? is_writable($uploads) : @mkdir($uploads, 0750, true), $uploads);
 
+$logs = $root . '/sys/logs';
+$report('logs', is_dir($logs) ? is_writable($logs) : @mkdir($logs, 0750, true), $logs);
+
+$cache = $root . '/sys/cache';
+$report('cache', is_dir($cache) ? is_writable($cache) : @mkdir($cache, 0750, true), $cache);
+
 $free = @disk_free_space($root);
 $report('disk', $free !== false && $free > 200 * 1024 * 1024,
     $free === false ? 'unknown' : round($free / 1073741824, 1) . 'G free');

@@ -40,7 +40,10 @@ fi
 
 stamp="$(date +%Y%m%d-%H%M)"
 if [[ -f "$db" ]]; then
-    cp -a "$db" "$db.pre-restore-$stamp"
+    # VACUUM INTO copies a consistent database including any WAL contents;
+    # copying the .sqlite file alone can miss recent writes.
+    "$php" -r '$p = new PDO("sqlite:" . $argv[1]); $p->exec("VACUUM INTO " . $p->quote($argv[2]));' \
+        "$db" "$db.pre-restore-$stamp"
     echo "current database kept at $db.pre-restore-$stamp"
 fi
 

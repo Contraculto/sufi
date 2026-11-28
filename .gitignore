@@ -1,9 +1,15 @@
 # Secrets / runtime data
 sys/private.pem
 sys/public.pem
+sys/*.pem
 sys/sufi.sqlite
+sys/sufi.sqlite-wal
+sys/sufi.sqlite-shm
+sys/sufi.sqlite.pre-restore-*
 sys/logs/
 sys/cache/
+sys/uploads/
+sys/backups/
 
 # Environment
 .env

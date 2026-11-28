@@ -1,7 +1,7 @@
 <?php
-global $server, $username, $user_data, $panel_url, $base_url, $max_post_chars, $db_handler;
+global $server, $username, $user_data, $panel_url, $base_url, $max_post_chars, $db_handler, $password;
 header('Content-Type: text/html; charset=utf-8');
-header("Content-Security-Policy: default-src 'none'; img-src 'self' data:; font-src 'self'; "
+header("Content-Security-Policy: default-src 'none'; img-src 'self' data: https:; font-src 'self'; "
     . "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; "
     . "form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'");
 
@@ -10,7 +10,7 @@ require_once __DIR__ . '/_theme.php';
 if (empty($_SESSION['auth'])):
     \SUFI\Templates\theme_head('sufi — the door');
 ?><body class="gate">
-<div class="gate-card">
+<div class="gate-card" role="main">
   <div class="kicker">
     <span>sufi</span>
     <span><?= date('j M Y') ?></span>
@@ -24,7 +24,7 @@ if (empty($_SESSION['auth'])):
       <input type="password" name="password" autofocus autocomplete="current-password">
     </label>
     <?php if (isset($_GET['error'])): ?>
-    <p class="err">that is not the word. try again.</p>
+    <p class="err" role="alert">that is not the word. try again.</p>
     <?php endif; ?>
     <button class="btn primary" type="submit">knock</button>
   </form>
@@ -51,7 +51,7 @@ $following_count = \SUFI\System\Database\count_following($db_handler);
     </div>
     <div class="masthead-row">
       <div>
-        <div class="nameplate"><a href="<?= htmlspecialchars($base_url) ?>">sufi</a></div>
+        <h1 class="nameplate"><a href="<?= htmlspecialchars($base_url) ?>">sufi</a></h1>
         <div class="handle">@<?= htmlspecialchars($username) ?>@<?= htmlspecialchars($server) ?>
           · <?= $post_count ?> <?= $post_count === 1 ? 'entry' : 'entries' ?>
           · <?= $following_count ?> following
@@ -62,6 +62,14 @@ $following_count = \SUFI\System\Database\count_following($db_handler);
     </div>
     <p class="epigraph"><?= htmlspecialchars(\SUFI\Templates\theme_epigraph()) ?></p>
   </header>
+
+  <main>
+
+  <?php if (($password ?? '') === 'change-this-to-a-long-random-string'): ?>
+  <p class="note" role="alert" style="color: var(--danger); border: 1px dashed var(--danger); padding: .5rem .7rem;">
+    This instance still uses the default password. Edit <code>sys/config.php</code> before exposing it.
+  </p>
+  <?php endif; ?>
 
   <section id="compose">
     <div class="eyebrow">new entry</div>
@@ -128,8 +136,9 @@ $following_count = \SUFI\System\Database\count_following($db_handler);
         <label class="field">
           <span>avatar</span>
           <span id="avatar-row">
-            <img id="avatar-preview" src="<?= htmlspecialchars($user_data['icon'] ?? '') ?>" alt="avatar preview" onerror="this.hidden=true"<?= ($user_data['icon'] ?? '') === '' ? ' hidden' : '' ?>>
-            <input id="profile-icon" type="url" value="<?= htmlspecialchars($user_data['icon'] ?? '') ?>" placeholder="https://…" onchange="avatarPreview()">
+            <?php $avatar = trim((string) ($user_data['icon'] ?? '')); ?>
+            <img id="avatar-preview"<?= $avatar !== '' ? ' src="' . htmlspecialchars($avatar) . '"' : '' ?> alt="avatar preview" onerror="this.hidden=true"<?= $avatar === '' ? ' hidden' : '' ?>>
+            <input id="profile-icon" type="url" value="<?= htmlspecialchars($avatar) ?>" placeholder="https://…" onchange="avatarPreview()">
           </span>
         </label>
         <label class="field">
@@ -140,6 +149,8 @@ $following_count = \SUFI\System\Database\count_following($db_handler);
       </div>
     </div>
   </div>
+
+  </main>
 
   <footer class="colophon">
     <span>SUFI — single user fediverse</span>
@@ -318,6 +329,7 @@ $following_count = \SUFI\System\Database\count_following($db_handler);
     font: .82rem/1.6 var(--mono);
 }
 .person .pname { font-family: var(--serif); font-size: .9rem; color: var(--ink-soft); margin-left: .5rem; }
+.person .kind { margin-left: .5rem; }
 .person .actions { display: flex; gap: .3rem; flex-wrap: wrap; }
 
 #panel-profile textarea {
@@ -348,6 +360,9 @@ let attachments = [];
 // Remote actors control their own names and URLs: always escape before injecting.
 const esc = s => String(s ?? '').replace(/[&<>"']/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Only ever put http(s) URLs in href. Escaping does not stop a javascript: URI.
+const safeHref = value => /^https?:\/\//i.test(String(value ?? '')) ? String(value) : '';
 
 // Escape first, then decorate the resulting safe text.
 function rich(text) {
@@ -417,8 +432,12 @@ async function api(path, data) {
 
 const METER_BLOCKS = 25;
 
+// Server limits are counted in code points (mb_strlen); `.length` counts UTF-16
+// units, so an emoji would look like two characters here.
+const charCount = text => Array.from(String(text ?? '')).length;
+
 function countChars() {
-    const n = document.getElementById('content').value.length;
+    const n = charCount(document.getElementById('content').value);
     const meter = document.getElementById('meter');
     const filled = Math.min(METER_BLOCKS, Math.ceil(n / MAX_CHARS * METER_BLOCKS));
     meter.innerHTML = Array.from({ length: METER_BLOCKS },
@@ -482,7 +501,7 @@ async function post() {
     const content  = document.getElementById('content').value.trim();
     const in_reply = document.getElementById('reply').value.trim();
     if (!content && !attachments.length) return;
-    if (content.length > MAX_CHARS) { setStatus('too long — trim it down', false); return; }
+    if (charCount(content) > MAX_CHARS) { setStatus('too long — trim it down', false); return; }
     const btn = document.getElementById('post-btn');
     btn.disabled = true;
     setStatus('posting…');
@@ -525,19 +544,23 @@ async function loadPosts() {
             ? `<span class="kind">${esc(p.visibility)}</span>` : '';
         const cw    = p.summary ? `<span class="kind">cw · ${esc(p.summary)}</span>` : '';
         const reply = p.in_reply ? '<span class="kind">↳ reply</span>' : '';
+        const text  = `<div class="post-text">${rich(p.content)}</div>`;
+        const body  = p.summary
+            ? `<details class="cw"><summary>reveal entry</summary>${text}</details>`
+            : text;
         return `<article class="entry" id="post-${guid}">
             <div class="entry-meta">
                 <time datetime="${esc(p.published || '')}" title="${esc(fullDate(p.published))}">${esc(ago(p.published))}</time>
                 ${vis}${cw}${reply}
             </div>
             <div class="entry-body">
-                <div class="post-text">${rich(p.content)}</div>
+                ${body}
                 <div class="entry-actions">
                     <button class="btn ghost small" onclick="startEdit('${guid}')">edit</button>
                     <button class="btn danger small" onclick="deletePost('${guid}')">delete</button>
                 </div>
                 <div class="entry-edit" id="edit-${guid}" style="display:none">
-                    <textarea rows="3">${esc(p.content)}</textarea>
+                    <textarea rows="3" aria-label="edit entry text">${esc(p.content)}</textarea>
                     <div class="entry-actions">
                         <button class="btn primary small" onclick="saveEdit('${guid}')">save</button>
                         <button class="btn ghost small" onclick="cancelEdit('${guid}')">cancel</button>
@@ -585,6 +608,10 @@ function renderInboxItem(item) {
     const label  = inboxLabels[item.kind] || 'activity';
     const actor  = item.actor_uri || '';
     const handle = esc(item.actor_handle || actor.replace(/^https?:\/\//, ''));
+    const actorHref = safeHref(actor);
+    const who = actorHref
+        ? `<a class="who" href="${esc(actorHref)}" target="_blank" rel="noopener noreferrer">${handle}</a>`
+        : `<span class="who">${handle}</span>`;
     const unread = item.is_read ? '' : `<span class="dot" data-dot="${item.id}" title="unread"></span>`;
 
     // A post in the inbox can carry its own thread of replies.
@@ -598,7 +625,8 @@ function renderInboxItem(item) {
     if (!item.is_read) buttons.push(`<button class="btn ghost small" data-read="${item.id}">mark read</button>`);
     buttons.push(`<button class="btn ghost small" data-delete="${item.id}">delete</button>`);
     if (item.object_uri) {
-        buttons.push(`<a class="btn ghost small" href="${esc(item.object_uri)}" target="_blank" rel="noopener noreferrer">open</a>`);
+        const openHref = safeHref(item.object_uri);
+        if (openHref) buttons.push(`<a class="btn ghost small" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer">open</a>`);
     }
     if (canNest) {
         buttons.push(`<button class="btn ghost small" data-group-toggle="${boxId}">replies (${item.children.count})</button>`);
@@ -606,9 +634,12 @@ function renderInboxItem(item) {
 
     // Likes and boosts carry no text of their own; say what happened.
     const quiet = { like: 'liked one of your entries.', boost: 'boosted one of your entries.' };
-    const body = item.preview
+    let body = item.preview
         ? `<div class="letter-body">${rich(item.preview)}</div>`
         : (quiet[item.kind] ? `<div class="letter-body muted">${esc(quiet[item.kind])}</div>` : '');
+    if (item.cw && body) {
+        body = `<details class="cw"><summary>cw · ${esc(item.cw)}</summary>${body}</details>`;
+    }
 
     const nested = canNest
         ? `<div class="thread group-thread" id="${boxId}" style="display:none">`
@@ -622,7 +653,7 @@ function renderInboxItem(item) {
     return `<article class="letter${item.is_read ? '' : ' unread'}" id="inbox-${item.id}">
         <div class="letter-head">
             <span class="stamp" aria-hidden="true">${icon} ${esc(label)}</span>
-            <a class="who" href="${esc(actor)}" target="_blank" rel="noopener noreferrer">${handle}</a>
+            ${who}
             <time datetime="${esc(item.created_at || '')}" title="${esc(fullDate(item.created_at))}">${esc(ago(item.created_at))}</time>
             ${unread}${threadUnread}
         </div>
@@ -645,14 +676,20 @@ function timelineContext(item) {
 
     if (item.kind === 'reply' && item.reply_to) {
         const excerpt = parent && parent.local ? parent.content : (parent && parent.preview);
+        const replyHref = safeHref(item.reply_to);
         const target = excerpt
             ? `<span class="group-parent">${groupParentExcerpt(excerpt)}</span>`
-            : `<a href="${esc(item.reply_to)}" target="_blank" rel="noopener noreferrer">${host(item.reply_to)}</a>`;
+            : (replyHref
+                ? `<a href="${esc(replyHref)}" target="_blank" rel="noopener noreferrer">${host(replyHref)}</a>`
+                : host(item.reply_to));
         return `<div class="letter-body muted">↳ replying to ${target}</div>`;
     }
     if (item.kind === 'boost' && item.object_uri) {
-        return `<div class="letter-body muted">↻ boosted a post from `
-            + `<a href="${esc(item.object_uri)}" target="_blank" rel="noopener noreferrer">${host(item.object_uri)}</a></div>`;
+        const boostHref = safeHref(item.object_uri);
+        const target = boostHref
+            ? `<a href="${esc(boostHref)}" target="_blank" rel="noopener noreferrer">${host(boostHref)}</a>`
+            : host(item.object_uri);
+        return `<div class="letter-body muted">↻ boosted a post from ${target}</div>`;
     }
     return '';
 }
@@ -661,6 +698,10 @@ function timelineContext(item) {
 function renderTimelineItem(item) {
     const actor   = item.actor_uri || '';
     const handle  = esc(item.actor_handle || actor.replace(/^https?:\/\//, ''));
+    const actorHref = safeHref(actor);
+    const who = actorHref
+        ? `<a class="who" href="${esc(actorHref)}" target="_blank" rel="noopener noreferrer">${handle}</a>`
+        : `<span class="who">${handle}</span>`;
     const icon    = inboxIcons[item.kind] || '•';
     const label   = inboxLabels[item.kind] || 'post';
 
@@ -670,17 +711,24 @@ function renderTimelineItem(item) {
     }
     buttons.push(`<button class="btn ghost small" data-delete="${item.id}">hide</button>`);
     if (item.object_uri) {
-        buttons.push(`<a class="btn ghost small" href="${esc(item.object_uri)}" target="_blank" rel="noopener noreferrer">open</a>`);
+        const openHref = safeHref(item.object_uri);
+        if (openHref) buttons.push(`<a class="btn ghost small" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer">open</a>`);
     }
+
+    const preview = item.preview
+        ? (item.cw
+            ? `<details class="cw"><summary>cw · ${esc(item.cw)}</summary><div class="letter-body">${rich(item.preview)}</div></details>`
+            : `<div class="letter-body">${rich(item.preview)}</div>`)
+        : '';
 
     return `<article class="letter timeline" id="inbox-${item.id}">
         <div class="letter-head">
             <span class="stamp" aria-hidden="true">${icon} ${esc(label)}</span>
-            <a class="who" href="${esc(actor)}" target="_blank" rel="noopener noreferrer">${handle}</a>
+            ${who}
             <time datetime="${esc(item.created_at || '')}" title="${esc(fullDate(item.created_at))}">${esc(ago(item.created_at))}</time>
         </div>
         ${timelineContext(item)}
-        ${item.preview ? `<div class="letter-body">${rich(item.preview)}</div>` : ''}
+        ${preview}
         <div class="letter-actions">${buttons.join(' ')}</div>
     </article>`;
 }
@@ -694,10 +742,13 @@ function renderInboxGroup(group, depth = 0) {
     const unread = group.is_read ? '' : `<span class="dot" title="unread"></span>`;
     const boxId  = `replies-${depth}-${newest.id}`;
     const host   = esc(String(group.parent_uri).replace(/^https?:\/\//, '').split('/')[0]);
+    const parentHref = safeHref(group.parent_uri);
 
     const parent = group.parent && group.parent.local
         ? `<div class="letter-body group-parent">${groupParentExcerpt(group.parent.content)}</div>`
-        : `<div class="letter-body muted">replying to <a href="${esc(group.parent_uri)}" target="_blank" rel="noopener noreferrer">${host}</a></div>`;
+        : `<div class="letter-body muted">replying to ${parentHref
+            ? `<a href="${esc(parentHref)}" target="_blank" rel="noopener noreferrer">${host}</a>`
+            : host}</div>`;
 
     return `<article class="letter group${group.is_read ? '' : ' unread'}" id="inbox-g${newest.id}">
         <div class="letter-head">
@@ -717,6 +768,10 @@ function renderInboxReply(reply, depth) {
     // Skip replies already rendered on a previous page of this view.
     if (document.getElementById('inbox-' + reply.id)) return '';
     const handle = esc(reply.actor_handle || (reply.actor_uri || '').replace(/^https?:\/\//, ''));
+    const actorHref = safeHref(reply.actor_uri);
+    const who = actorHref
+        ? `<a class="who" href="${esc(actorHref)}" target="_blank" rel="noopener noreferrer">${handle}</a>`
+        : `<span class="who">${handle}</span>`;
     const unread = reply.is_read ? '' : `<span class="dot" data-dot="${reply.id}" title="unread"></span>`;
     const canNest = reply.has_children && depth < 3;
     const boxId    = `replies-${depth + 1}-${reply.id}`;
@@ -726,7 +781,8 @@ function renderInboxReply(reply, depth) {
         `<button class="btn ghost small" data-delete="${reply.id}">delete</button>`,
     ];
     if (reply.object_uri) {
-        buttons.push(`<a class="btn ghost small" href="${esc(reply.object_uri)}" target="_blank" rel="noopener noreferrer">open</a>`);
+        const openHref = safeHref(reply.object_uri);
+        if (openHref) buttons.push(`<a class="btn ghost small" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer">open</a>`);
     }
     if (canNest) {
         buttons.push(`<button class="btn ghost small" data-group-toggle="${boxId}">replies</button>`);
@@ -738,13 +794,19 @@ function renderInboxReply(reply, depth) {
         + `</div>`
         : '';
 
+    const body = reply.preview
+        ? (reply.cw
+            ? `<details class="cw"><summary>cw · ${esc(reply.cw)}</summary><div class="letter-body">${rich(reply.preview)}</div></details>`
+            : `<div class="letter-body">${rich(reply.preview)}</div>`)
+        : '';
+
     return `<div class="letter reply${reply.is_read ? '' : ' unread'}" id="inbox-${reply.id}">
         <div class="letter-head">
-            <a class="who" href="${esc(reply.actor_uri || '')}" target="_blank" rel="noopener noreferrer">${handle}</a>
+            ${who}
             <time datetime="${esc(reply.created_at || '')}" title="${esc(fullDate(reply.created_at))}">${esc(ago(reply.created_at))}</time>
             ${unread}
         </div>
-        ${reply.preview ? `<div class="letter-body">${rich(reply.preview)}</div>` : ''}
+        ${body}
         <div class="letter-actions">${buttons.join(' ')}</div>
         ${nested}
     </div>`;
@@ -1012,10 +1074,15 @@ async function loadPeople() {
         if (!items.length) return '<div class="empty">Nobody here yet.</div>';
         return items.map(p => {
             const name = p.name ? `<span class="pname">${esc(p.name)}</span>` : '';
+            const state = p.state === 'pending' ? '<span class="kind">pending</span>' : '';
+            const personHref = safeHref(p.url) || safeHref(p.uri);
+            const who = personHref
+                ? `<a class="who" href="${esc(personHref)}" target="_blank" rel="noopener noreferrer">${esc(p.handle)}</a>`
+                : `<span class="who">${esc(p.handle)}</span>`;
             const btns = (actions || []).map(([label, attr, cls]) =>
                 `<button class="btn ${cls} small" data-${attr}="${esc(p.uri)}">${label}</button>`).join('');
             return `<div class="person">
-                <span class="person-id"><a class="who" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.handle)}</a>${name}</span>
+                <span class="person-id">${who}${name}${state}</span>
                 <span class="actions">${btns}</span>
             </div>`;
         }).join('');
