@@ -30,7 +30,7 @@ First release: a single-user ActivityPub server with no dependencies beyond PHP.
   styles, and pending-follow labels in the people tab.
 - Ops scripts: health check, backups, verified restore, inbox pruning, orphaned
   upload cleanup, handle backfill and inbox/timeline reclassification.
-- Test suite and CI across PHP 8.1–8.4, plus deployment manifest and smoke
+- Test suite and CI across PHP 8.1–8.5, plus deployment manifest and smoke
   checks.
 
 ### Security
@@ -40,12 +40,13 @@ First release: a single-user ActivityPub server with no dependencies beyond PHP.
 - Outbound deliveries use the same HTTPS/public-IP guard as remote fetches,
   closing an SSRF path through remote-controlled inbox URLs.
 - Signature checks require coverage of the request target, date and body
-  digest, and reject unknown digest algorithms instead of raising a 500.
+  digest, and restrict digest algorithms to SHA-256/SHA-512 instead of passing
+  unknown names to `hash()` (which raised a 500).
 - Panel links only render `http(s)` hrefs, so a remote actor cannot smuggle a
   `javascript:` URL into the inbox, timeline or people list.
-- Digest algorithms are restricted to SHA-256/SHA-512 (unknown names used to
-  raise a 500); Accept/Reject must come from the actor the Follow was sent to;
-  `Move` must move the signing actor itself.
+- Accept/Reject must come from the actor the Follow was sent to; `Move` must
+  move the signing actor itself, and `Undo` can only touch the signer's own
+  records.
 - Session strict mode, CSRF token rotation on login, and per-IP throttling for
   password-authenticated API calls as well as the login form.
 - Inbox requests and payload sizes are bounded per IP.
