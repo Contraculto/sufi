@@ -100,7 +100,6 @@ deploy/
   apache-coexist.htaccess   rules to add to an existing site's .htaccess
   apache-vhost.conf         full VirtualHost example
   nginx.conf                Nginx server block example
-  nginx-real-world-example.conf  production-style Nginx config
 ```
 
 ### Database tables
