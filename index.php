@@ -1,7 +1,7 @@
 <?php
 namespace SUFI;
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 
 const MEDIA_TYPES = [
     'jpg'  => 'image/jpeg',
@@ -54,6 +54,7 @@ $session_lifetime     = (int) ($session_lifetime ?? 43200);
 $login_max_attempts   = (int) ($login_max_attempts ?? 5);
 $login_window         = (int) ($login_window ?? 900);
 $inbox_rate_limit     = (int) ($inbox_rate_limit ?? 120);
+$signature_max_skew   = max(30, (int) ($signature_max_skew ?? 300));
 $remote_scheme        = $remote_scheme ?? 'https';
 
 security_headers();
@@ -338,6 +339,18 @@ function inbox() {
 
     if (!is_string($type) || $type === '' || !is_string($actor_uri) || $actor_uri === '') {
         http_response_code(400);
+        die();
+    }
+
+    // Replay protection, after signature verification: an activity id is
+    // acted on once. Duplicates still get 202 so the sender stops retrying,
+    // without storing a second row or repeating side effects (Accept, likes).
+    $activity_id = $body["id"] ?? null;
+    if (
+        is_string($activity_id) && $activity_id !== ''
+        && !System\Database\mark_activity_seen($db_handler, $activity_id)
+    ) {
+        http_response_code(202);
         die();
     }
 
@@ -1620,7 +1633,7 @@ function undo($message) {
 // ════════════════════════════════════════════════════════════════════════════════
 
 function verifyHTTPSignature() {
-    global $input, $body;
+    global $input, $body, $signature_max_skew;
 
     $type      = urlencode($body["type"] ?? "unknown");
     $headers   = array_change_key_case(get_request_headers(), CASE_LOWER);
@@ -1634,6 +1647,14 @@ function verifyHTTPSignature() {
     if (!is_string($actor_uri) || $actor_uri === "") {
         return $fail("NoActor");
     }
+
+    // RFC 9421 message signatures (Mastodon 4.3+, some others). Freshness comes
+    // from a signed date header or from the signature's created/expires params.
+    if (!empty($headers["signature-input"]) && !empty($headers["signature"])) {
+        return verify_rfc9421($headers, $actor_uri, $signature_max_skew, $fail);
+    }
+
+    // Legacy draft-cavage signature (still the most widely deployed).
     if (!isset($headers["date"])) {
         return $fail("NoDate", print_r($headers, true));
     }
@@ -1642,26 +1663,10 @@ function verifyHTTPSignature() {
     if (!$header_datetime) {
         return $fail("BadDate", $headers["date"]);
     }
-    if (abs(time() - $header_datetime->getTimestamp()) > 3600) {
+    if (abs(time() - $header_datetime->getTimestamp()) > $signature_max_skew) {
         return $fail("DateDrift", $headers["date"]);
     }
-    if (isset($body["published"]) && is_string($body["published"])) {
-        try {
-            $published = new \DateTime($body["published"]);
-        } catch (\Exception $e) {
-            return $fail("BadPublished", $body["published"]);
-        }
-        if (abs($published->getTimestamp() - $header_datetime->getTimestamp()) > 120) {
-            return $fail("PublishedSkew", $body["published"]);
-        }
-    }
 
-    // RFC 9421 message signatures (Mastodon 4.3+, some others).
-    if (!empty($headers["signature-input"]) && !empty($headers["signature"])) {
-        return verify_rfc9421($headers, $actor_uri, $fail);
-    }
-
-    // Legacy draft-cavage signature (still the most widely deployed).
     $sig_header = $headers["signature"] ?? null;
     if (!$sig_header) {
         return $fail("NoSignature");
@@ -1726,7 +1731,7 @@ function verifyHTTPSignature() {
 }
 
 /** RFC 9421: Signature-Input + Signature: label=:base64: */
-function verify_rfc9421($headers, $actor_uri, callable $fail) {
+function verify_rfc9421($headers, $actor_uri, $max_skew, callable $fail) {
     global $input;
 
     $input_hdr = trim((string) $headers["signature-input"]);
@@ -1762,6 +1767,37 @@ function verify_rfc9421($headers, $actor_uri, callable $fail) {
     if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST"
         && !in_array("content-digest", $components, true)) {
         return $fail("NoContentDigest", $input_hdr);
+    }
+
+    // Freshness: Mastodon 4.3+ signs (created/expires) and may omit date from
+    // the signed components. Either a signed date header within the skew
+    // window or a created timestamp within the window is required; an
+    // attacker must not be able to pair an old signature with a fresh Date.
+    $now      = time();
+    $max_skew = max(30, (int) $max_skew);
+    $created = preg_match('/(?:^|;)\s*created=([0-9]+)/', $rest, $cm) ? (int) $cm[1] : null;
+    $expires = preg_match('/(?:^|;)\s*expires=([0-9]+)/', $rest, $em) ? (int) $em[1] : null;
+
+    if ($expires !== null && ($now > $expires + 60 || ($created !== null && $expires < $created))) {
+        return $fail("SignatureExpired", (string) $expires);
+    }
+    if ($created !== null && abs($now - $created) > $max_skew) {
+        return $fail("CreatedDrift", (string) $created);
+    }
+
+    if (in_array("date", $components, true)) {
+        if (!isset($headers["date"])) {
+            return $fail("NoDate", "signed date header missing");
+        }
+        $header_datetime = \DateTime::createFromFormat('D, d M Y H:i:s T', $headers["date"]);
+        if (!$header_datetime) {
+            return $fail("BadDate", $headers["date"]);
+        }
+        if (abs($now - $header_datetime->getTimestamp()) > $max_skew) {
+            return $fail("DateDrift", $headers["date"]);
+        }
+    } elseif ($created === null) {
+        return $fail("UnsignedDate", $input_hdr);
     }
 
     if (!preg_match('/' . preg_quote($label, '/') . '=:([^:]+):/', $sig_hdr, $sm)) {

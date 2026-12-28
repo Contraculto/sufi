@@ -2,7 +2,7 @@
 
 A minimal, no-framework PHP ActivityPub server for one user. Drop it on any shared PHP host alongside an existing website. No Composer, no build step, no database server.
 
-Current version: **1.0.0** — see [CHANGELOG.md](CHANGELOG.md) for what changed.
+Current version: **1.0.1**. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ---
 
@@ -198,6 +198,7 @@ $inbox_retention_days = 90;
 $session_lifetime     = 43200;  // panel idle logout, seconds
 $login_max_attempts   = 5;      // per 15 minutes, per IP
 $inbox_rate_limit     = 120;    // inbox requests per minute, per IP (0 = off)
+$signature_max_skew   = 300;    // max signature age / clock skew, seconds
 $max_activity_bytes   = 1048576; // reject oversized inbox payloads
 ```
 
@@ -692,7 +693,8 @@ The rewrite rules aren't reaching SUFI. Check that `mod_rewrite` is enabled and 
 **Follow requests arrive but SUFI doesn't Accept**
 
 Check `sys/logs/` for signature verification failures. Common causes:
-- Clock skew > 1 hour between servers (fix with NTP)
+- Clock skew beyond `$signature_max_skew` (default 300s) between servers (fix with NTP)
+- RFC 9421 request has neither a signed `date` component nor `created`/`expires` params, or its `created`/`expires` are stale (security log reason `UnsignedDate`, `CreatedDrift` or `SignatureExpired`)
 - Wrong private key (public key in DB doesn't match private key in `sys/private.pem`)
 - SUFI can't reach the remote server (outbound HTTP blocked)
 
@@ -728,7 +730,7 @@ rm sys/sufi.sqlite
 - Never commit `sys/private.pem` or `sys/sufi.sqlite` to version control — add them to `.gitignore`
 - The `password` in `config.php` is compared in constant time. Use a long random value, or better a bcrypt/argon hash — an empty password is rejected. Panel login and password-authenticated API calls share a per-IP attempt limit, and the public inbox is rate-limited per IP as well
 - Browser-based requests use a session cookie protected by a CSRF token; script/API clients authenticate with the password in the request body
-- Every activity posted to the inbox is signature-checked before it is stored or acted on: unsigned, tampered, or wrong-key deliveries get HTTP 401. Signatures must cover the request target, host, date and body digest, so an old signature cannot be replayed with a new date or endpoint
+- Every activity posted to the inbox is signature-checked before it is stored or acted on: unsigned, tampered, or wrong-key deliveries get HTTP 401. Legacy signatures must cover the request target, host, date and body digest; RFC 9421 signatures must cover request target, host/authority and body digest and carry freshness via a signed `date` or `created`/`expires` params. Both enforce `$signature_max_skew` (default 300s), so an old signature cannot be replayed with a new date or endpoint. Verified activities with an `id` are deduplicated (`InboxSeen` table): a replay still gets HTTP 202 but is not stored again and does not repeat side effects. An activity's `published` date is never used to reject delayed delivery
 - Incoming `Create` and `Announce` activities are stored as inbox items, `Like`s also land in the likes collection, `Follow`/`Undo` update followers. Everything else is accepted and ignored — SUFI is a publishing server, not a reader
 - The panel logs in by posting back to `/sufi/` itself, so it works without extra rewrite rules for `/sufi/login` or `/sufi/logout`
 - Remote fetches are limited to HTTPS and public IPs with a 4s timeout, no redirects, and a short-lived cache. Outbound deliveries go through the same host guard with a 10s timeout. Inbox and key URLs come from remote actor documents, so this guard is what stops SUFI from being used as an SSRF proxy

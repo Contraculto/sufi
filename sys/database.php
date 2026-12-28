@@ -16,7 +16,7 @@ function connect_database() {
     }
 }
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 function init_schema($DBH) {
     $version = (int) $DBH->query('PRAGMA user_version')->fetchColumn();
@@ -49,6 +49,17 @@ function init_schema($DBH) {
         add_column($DBH, 'InboxItem', 'parent_uri', "TEXT NOT NULL DEFAULT ''");
         $DBH->exec('CREATE INDEX IF NOT EXISTS InboxItem_scope ON InboxItem (scope, id)');
         $DBH->exec('CREATE INDEX IF NOT EXISTS InboxItem_parent ON InboxItem (parent_uri)');
+    }
+
+    if ($version < 6) {
+        // v6: verified activity ids already processed (inbox replay guard)
+        $DBH->exec(
+            "CREATE TABLE IF NOT EXISTS InboxSeen (
+                activity_id TEXT PRIMARY KEY,
+                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            )"
+        );
+        $DBH->exec('CREATE INDEX IF NOT EXISTS InboxSeen_created ON InboxSeen (created_at)');
     }
 
     $DBH->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
@@ -583,5 +594,21 @@ function delete_read_inbox($DBH) {
 function prune_inbox($DBH, $days) {
     $days = max(1, (int) $days);
     run($DBH, "DELETE FROM InboxItem WHERE created_at < datetime('now', ?)", ["-{$days} days"]);
+    run($DBH, "DELETE FROM InboxSeen WHERE created_at < datetime('now', ?)", ["-{$days} days"]);
     return $DBH->query("SELECT changes()")->fetchColumn();
+}
+
+/**
+ * Atomically record a verified activity id. Returns true the first time the
+ * id is seen, false on a replay. INSERT OR IGNORE keeps two concurrent
+ * deliveries from both passing a separate SELECT check.
+ */
+function mark_activity_seen($DBH, string $activity_id): bool
+{
+    if ($activity_id === '' || strlen($activity_id) > 2048) {
+        return true;
+    }
+    $STH = $DBH->prepare("INSERT OR IGNORE INTO InboxSeen (activity_id) VALUES (?)");
+    $STH->execute([$activity_id]);
+    return $STH->rowCount() === 1;
 }

@@ -92,12 +92,13 @@ function post(string $url, array $fields, ?string &$jar = null): array {
 }
 
 function sign_post(string $url, array $payload, string $key_path, string $key_id,
-    ?string $send_body = null, string $digest_algo = 'sha256', string $digest_label = 'SHA-256'): array {
+    ?string $send_body = null, string $digest_algo = 'sha256', string $digest_label = 'SHA-256',
+    ?string $date_override = null): array {
     $json   = json_encode($payload);
     $parts  = parse_url($url);
     $host   = $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
     $path   = ($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : '');
-    $date   = gmdate('D, d M Y H:i:s \G\M\T');
+    $date   = $date_override ?? gmdate('D, d M Y H:i:s \G\M\T');
     $digest = base64_encode(hash($digest_algo, $json, true));
 
     $string = "(request-target): post {$path}\nhost: {$host}\ndate: {$date}\ndigest: {$digest_label}={$digest}";
@@ -113,36 +114,52 @@ function sign_post(string $url, array $payload, string $key_path, string $key_id
     ]);
 }
 
-function rfc9421_post(string $url, array $payload, string $key_path, string $key_id): array {
+function rfc9421_post(string $url, array $payload, string $key_path, string $key_id, array $opts = []): array {
     $json   = json_encode($payload);
     $parts  = parse_url($url);
     $host   = $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
     $path   = $parts['path'] ?? '/';
-    $date   = gmdate('D, d M Y H:i:s \G\M\T');
+    $date   = $opts['date'] ?? gmdate('D, d M Y H:i:s \G\M\T');
     $digest = 'sha-256=:' . base64_encode(hash('sha256', $json, true)) . ':';
 
-    $components = ['@method', '@path', 'host', 'date', 'content-digest'];
-    $params     = '("' . implode('" "', $components) . '");created=' . time()
-        . ';keyid="' . $key_id . '";alg="rsa-v1_5-sha256"';
+    $components = $opts['components'] ?? ['@method', '@path', 'host', 'date', 'content-digest'];
+    $params     = '("' . implode('" "', $components) . '")';
+    if (!($opts['omit_created'] ?? false)) {
+        $params .= ';created=' . ($opts['created'] ?? time());
+    }
+    if (isset($opts['expires'])) {
+        $params .= ';expires=' . $opts['expires'];
+    }
+    $params .= ';keyid="' . $key_id . '";alg="rsa-v1_5-sha256"';
 
-    $base = implode("\n", [
-        '"@method": POST',
-        '"@path": ' . $path,
-        '"host": ' . $host,
-        '"date": ' . $date,
-        '"content-digest": ' . $digest,
-        '"@signature-params": ' . $params,
-    ]);
+    $lines = [];
+    foreach ($components as $name) {
+        $value = match ($name) {
+            '@method'        => 'POST',
+            '@path'          => $path,
+            'host'           => $host,
+            'date'           => $date,
+            'content-digest' => $digest,
+            default          => '',
+        };
+        $lines[] = '"' . $name . '": ' . $value;
+    }
+    $lines[] = '"@signature-params": ' . $params;
+    $base = implode("\n", $lines);
     openssl_sign($base, $signature, openssl_get_privatekey(file_get_contents($key_path)), OPENSSL_ALGO_SHA256);
 
-    return http('POST', $url, $json, [
+    $headers = [
         'Host: ' . $host,
-        'Date: ' . $date,
         'Content-Digest: ' . $digest,
         'Content-Type: application/activity+json',
         'Signature-Input: sig1=' . $params,
         'Signature: sig1=:' . base64_encode($signature) . ':',
-    ]);
+    ];
+    if ($date !== '') {
+        $headers[] = 'Date: ' . $date;
+    }
+
+    return http('POST', $url, $json, $headers);
 }
 
 function json_body(array $response): array {
@@ -1295,6 +1312,89 @@ check('Undo delivered', true, str_contains((string) file_get_contents($rlog), '"
 
 expect('unfollow unknown uri rejected', 400, post("{$instance}/ap/action", ['user' => 'https://evil.example/u/x', 'action' => 'Unfollow', 'password' => 'testpass']));
 
+section('Inbox: freshness and replay protection');
+
+$clean_uris = [];
+$track_uri = function (string $uri) use (&$clean_uris): void {
+    $clean_uris[] = $uri;
+};
+
+$stale_like = $like;
+$stale_like['id'] = "{$actorU}#likes/stale-date";
+$stale_like['object'] = "{$instance}/ap/post/stale-date";
+$track_uri($stale_like['object']);
+$stale_date = gmdate('D, d M Y H:i:s \G\M\T', time() - 600);
+expect('legacy date 10 min old rejected', 401, sign_post($inbox, $stale_like, $key, $keyId, null, 'sha256', 'SHA-256', $stale_date));
+
+$late_like = $like;
+$late_like['id'] = "{$actorU}#likes/late-published";
+$late_like['object'] = "{$instance}/ap/post/late-published";
+$track_uri($late_like['object']);
+$late_like['published'] = gmdate('c', time() - 1800);
+expect('late published timestamp accepted', 202, sign_post($inbox, $late_like, $key, $keyId));
+check('late published like stored once', 1, count(db($db_path, 'SELECT * FROM InboxItem WHERE object_uri = ?', [$late_like['object']])));
+
+$replay_like = $like;
+$replay_like['id'] = "{$actorU}#likes/replay-legacy";
+$replay_like['object'] = "{$instance}/ap/post/replay-legacy";
+$track_uri($replay_like['object']);
+$fixed_date = gmdate('D, d M Y H:i:s \G\M\T');
+expect('legacy like first send', 202, sign_post($inbox, $replay_like, $key, $keyId, null, 'sha256', 'SHA-256', $fixed_date));
+expect('legacy like byte-identical replay', 202, sign_post($inbox, $replay_like, $key, $keyId, null, 'sha256', 'SHA-256', $fixed_date));
+check('legacy replay stored once', 1, count(db($db_path, 'SELECT * FROM InboxItem WHERE object_uri = ?', [$replay_like['object']])));
+
+$replay_follow = $follow;
+$replay_follow['id'] = "{$actorU}#follows/replay-accept";
+$accepts_before = substr_count((string) file_get_contents($rlog), '"type":"Accept"');
+expect('replay follow first send', 202, sign_post($inbox, $replay_follow, $key, $keyId, null, 'sha256', 'SHA-256', $fixed_date));
+expect('replay follow second send', 202, sign_post($inbox, $replay_follow, $key, $keyId, null, 'sha256', 'SHA-256', $fixed_date));
+$accepts_after = substr_count((string) file_get_contents($rlog), '"type":"Accept"');
+check('replay follow sends one Accept', 1, $accepts_after - $accepts_before);
+check('replay follow keeps one follower row', 1, count(db($db_path, 'SELECT * FROM Follower WHERE actor_uri = ?', [$actorU])));
+
+$masto_components = ['@method', '@path', 'host', 'content-digest'];
+$rfc_masto_like = $like;
+$rfc_masto_like['id'] = "{$actorU}#likes/rfc-masto";
+$rfc_masto_like['object'] = "{$instance}/ap/post/rfc-masto";
+$track_uri($rfc_masto_like['object']);
+expect('rfc9421 created/expires without signed date accepted', 202, rfc9421_post($inbox, $rfc_masto_like, $key, $keyId, [
+    'components' => $masto_components,
+    'expires'    => time() + 120,
+]));
+expect('rfc9421 without signed date or created rejected', 401, rfc9421_post($inbox, $rfc_masto_like, $key, $keyId, [
+    'components'   => $masto_components,
+    'omit_created' => true,
+]));
+expect('rfc9421 stale created and expired expires with fresh Date rejected', 401, rfc9421_post($inbox, $rfc_masto_like, $key, $keyId, [
+    'components' => $masto_components,
+    'created'    => time() - 18000,
+    'expires'    => time() - 17000,
+]));
+expect('rfc9421 expired expires with fresh created rejected', 401, rfc9421_post($inbox, $rfc_masto_like, $key, $keyId, [
+    'created' => time() - 60,
+    'expires' => time() - 120,
+]));
+check('rejected rfc9421 requests stored nothing new', 1, count(db($db_path, 'SELECT * FROM InboxItem WHERE object_uri = ?', [$rfc_masto_like['object']])));
+
+$rfc_replay_like = $like;
+$rfc_replay_like['id'] = "{$actorU}#likes/rfc-replay";
+$rfc_replay_like['object'] = "{$instance}/ap/post/rfc-replay";
+$track_uri($rfc_replay_like['object']);
+$rfc_replay_opts = [
+    'components' => $masto_components,
+    'created'    => time(),
+    'expires'    => time() + 60,
+];
+expect('rfc9421 replay first send', 202, rfc9421_post($inbox, $rfc_replay_like, $key, $keyId, $rfc_replay_opts));
+expect('rfc9421 byte-identical replay', 202, rfc9421_post($inbox, $rfc_replay_like, $key, $keyId, $rfc_replay_opts));
+check('rfc9421 replay stored once', 1, count(db($db_path, 'SELECT * FROM InboxItem WHERE object_uri = ?', [$rfc_replay_like['object']])));
+
+db($db_path, "DELETE FROM Follower WHERE actor_uri = ?", [$actorU]);
+foreach ($clean_uris as $uri) {
+    db($db_path, "DELETE FROM InboxItem WHERE object_uri = ?", [$uri]);
+    db($db_path, "DELETE FROM Like WHERE object_uri = ?", [$uri]);
+}
+
 section('Blocks');
 
 $follow2 = $follow;
@@ -1601,7 +1701,7 @@ check('follower page size respected', (int) ceil($total / 2), $pages);
 section('Maintenance');
 
 $schema = db($db_path, 'PRAGMA user_version');
-check('schema version', 5, (int) ($schema[0]['user_version'] ?? 0));
+check('schema version', 6, (int) ($schema[0]['user_version'] ?? 0));
 $columns = array_column(db($db_path, 'PRAGMA table_info(InboxItem)'), 'name');
 check('inbox read column exists', true, in_array('is_read', $columns, true));
 check('inbox scope columns exist', true,
@@ -1654,6 +1754,7 @@ $pending = array_column(
 check('reclassify demotes stranger thread to timeline', ['timeline', 'timeline'], $pending);
 
 $root_dir = dirname(dirname($db_path));
+db($db_path, "INSERT INTO InboxSeen (activity_id, created_at) VALUES ('prune-old-seen', datetime('now', '-200 days')), ('prune-fresh-seen', datetime('now'))");
 db($db_path, "INSERT INTO InboxItem (type, actor_uri, data, created_at) VALUES ('Create', 'https://old.example/u/x', '{}', datetime('now', '-200 days'))");
 $old_count = count(db($db_path, 'SELECT * FROM InboxItem'));
 
@@ -1662,6 +1763,7 @@ $code = 0;
 exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root_dir . '/scripts/ops/prune.php') . ' 2>&1', $out, $code);
 check('prune exits cleanly', 0, $code);
 check('old inbox items pruned', $old_count - 1, count(db($db_path, 'SELECT * FROM InboxItem')));
+check('prune drops old dedupe keys and keeps fresh ones', ['prune-fresh-seen'], array_column(db($db_path, "SELECT activity_id FROM InboxSeen WHERE activity_id LIKE 'prune-%'"), 'activity_id'));
 
 // Backfill of actor handles for items stored before handles existed.
 db($db_path, "INSERT INTO InboxItem (type, actor_uri, data) VALUES ('Create', ?, '{}')", [$actorU]);

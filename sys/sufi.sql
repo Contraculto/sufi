@@ -62,6 +62,13 @@ CREATE TABLE IF NOT EXISTS InboxItem (
 
 CREATE INDEX IF NOT EXISTS InboxItem_created ON InboxItem (created_at);
 
+CREATE TABLE IF NOT EXISTS InboxSeen (
+    activity_id TEXT PRIMARY KEY,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS InboxSeen_created ON InboxSeen (created_at);
+
 CREATE TABLE IF NOT EXISTS Block (
     actor_uri  TEXT PRIMARY KEY,
     inbox      TEXT NOT NULL DEFAULT '',
