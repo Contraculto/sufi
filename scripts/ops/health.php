@@ -1,4 +1,5 @@
 <?php
+
 // Quick health check for cron and for the deploy smoke test. Exits non-zero
 // when something needs attention and records the reason in security.log.
 //
@@ -14,7 +15,7 @@ if (PHP_SAPI !== 'cli') {
 
 $root = dirname(__DIR__, 2);
 
-require $root . '/sys/config.php';
+require $root . '/sys/bootstrap.php';
 require $root . '/sys/database.php';
 require $root . '/sys/delivery.php';
 
@@ -24,7 +25,9 @@ $failed  = [];
 
 $report = function (string $name, bool $ok, string $detail) use (&$lines, &$failed) {
     $lines[] = sprintf('  %-13s %s %s', $name, $ok ? 'ok  ' : 'WARN', $detail);
-    if (!$ok) { $failed[] = $name; }
+    if (!$ok) {
+        $failed[] = $name;
+    }
 };
 
 $lines[] = 'sufi health ' . date('c');
@@ -53,14 +56,19 @@ $cache = $root . '/sys/cache';
 $report('cache', is_dir($cache) ? is_writable($cache) : @mkdir($cache, 0750, true), $cache);
 
 $free = @disk_free_space($root);
-$report('disk', $free !== false && $free > 200 * 1024 * 1024,
-    $free === false ? 'unknown' : round($free / 1073741824, 1) . 'G free');
+$report(
+    'disk',
+    $free !== false && $free > 200 * 1024 * 1024,
+    $free === false ? 'unknown' : round($free / 1073741824, 1) . 'G free'
+);
 
 $log   = $root . '/sys/logs/security.log';
 $drops = 0;
 if (is_file($log)) {
     foreach (array_slice(@file($log) ?: [], -2000) as $line) {
-        if (str_contains($line, 'Delivery.Dropped')) { $drops++; }
+        if (str_contains($line, 'Delivery.Dropped')) {
+            $drops++;
+        }
     }
 }
 $lines[] = sprintf('  %-13s %s', 'recent drops', $drops);

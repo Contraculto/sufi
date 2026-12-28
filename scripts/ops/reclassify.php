@@ -1,4 +1,5 @@
 <?php
+
 // Recompute InboxItem scope (inbox vs timeline) and parent_uri for rows
 // stored before the split or under older classification rules. Nothing is
 // deleted: rows that no longer qualify stay in the timeline, because they
@@ -16,7 +17,7 @@ if (PHP_SAPI !== 'cli') {
 
 $root = dirname(__DIR__, 2);
 
-require $root . '/sys/config.php';
+require $root . '/sys/bootstrap.php';
 require $root . '/sys/database.php';
 
 $db  = SUFI\System\Database\connect_database();
@@ -40,13 +41,17 @@ foreach ($rows as $row) {
     [$scope] = SUFI\System\Database\inbox_classify($db, $data, (string) $base_url, $parent_of);
 
     // History is never dropped by a reclassification.
-    if ($scope === 'drop') { $scope = 'timeline'; }
+    if ($scope === 'drop') {
+        $scope = 'timeline';
+    }
 
     $parents[(int) $row['id']]   = $parent;
     $new_scope[(int) $row['id']] = $scope;
 
     $uri = (string) ($row['object_uri'] ?? '');
-    if ($uri !== '') { $decided[$uri] = $scope; }
+    if ($uri !== '') {
+        $decided[$uri] = $scope;
+    }
 }
 
 // Out-of-order delivery: a reply stored before the directed post it answers
@@ -57,12 +62,18 @@ do {
     foreach ($rows as $row) {
         $id     = (int) $row['id'];
         $parent = $parents[$id];
-        if ($new_scope[$id] === 'inbox' || $parent === '') { continue; }
-        if (($decided[$parent] ?? null) !== 'inbox') { continue; }
+        if ($new_scope[$id] === 'inbox' || $parent === '') {
+            continue;
+        }
+        if (($decided[$parent] ?? null) !== 'inbox') {
+            continue;
+        }
 
         $new_scope[$id] = 'inbox';
         $uri = (string) ($row['object_uri'] ?? '');
-        if ($uri !== '') { $decided[$uri] = 'inbox'; }
+        if ($uri !== '') {
+            $decided[$uri] = 'inbox';
+        }
         $changed++;
     }
     $passes++;
@@ -83,7 +94,8 @@ foreach ($rows as $row) {
     $moved++;
 
     if (!$dry) {
-        SUFI\System\Database\run($db,
+        SUFI\System\Database\run(
+            $db,
             "UPDATE InboxItem SET scope = ?, parent_uri = ? WHERE id = ?",
             [$scope, $parent, $id]
         );

@@ -1,7 +1,9 @@
 <?php
+
 namespace SUFI\Templates;
 
-function followers($user_data) {
+function followers($user_data)
+{
     global $base_url, $db_handler, $collection_page_size;
 
     $limit = max(1, (int) ($collection_page_size ?? 40));
@@ -26,7 +28,9 @@ function followers($user_data) {
 
     $rows = \SUFI\System\Database\get_followers_page($db_handler, $limit + 1, $max);
     $more = count($rows) > $limit;
-    if ($more) { array_pop($rows); }
+    if ($more) {
+        array_pop($rows);
+    }
 
     $data = [
         "@context"     => "https://www.w3.org/ns/activitystreams",

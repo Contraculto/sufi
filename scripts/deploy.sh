@@ -1,168 +1,153 @@
 #!/usr/bin/env bash
-# Publish SUFI to contraculto.com (alongside the corporate site).
+# SUFI deploy script — standalone rsync over SSH, no devkit or Composer needed.
 #
-#   ./scripts/deploy.sh --check      # verify the file manifest + syntax, offline
-#   ./scripts/deploy.sh --dry-run    # show what would change on the server
-#   ./scripts/deploy.sh              # run tests, upload, verify
-#   ./scripts/deploy.sh --quick      # skip tests (hotfix)
+#   ./scripts/deploy.sh --check                         offline manifest + syntax check
+#   DEPLOY_HOST=example.com ./scripts/deploy.sh --dry-run  preview rsync changes only
+#   DEPLOY_HOST=example.com ./scripts/deploy.sh          test, back up, upload, verify
+#   ./scripts/deploy.sh --quick                         skip local tests (hotfix)
 #
-# Only application files are uploaded. Runtime state lives in sys/ on the
-# server and is never touched: config.php, *.pem, sufi.sqlite, logs/.
+# Environment variables:
+#   DEPLOY_HOST      server hostname (required unless --check)
+#   DEPLOY_USER      SSH user with write access to REMOTE_DIR and /etc/cron.d (default: root)
+#   REMOTE_DIR       remote directory containing SUFI index.php (default: /var/www/html/sufi)
+#   WWW_USER         PHP-FPM user for health check and cron (default: www-data)
+#   SUFI_BASE_URL    public base URL for HTTP smoke checks (default: https://$DEPLOY_HOST)
+#   INSTALL_CRON     write /etc/cron.d/sufi (default: 1; set 0 to manage cron yourself)
+#   SKIP_HTTP_SMOKE  set 1 to skip HTTP curl checks and run only scripts/ops/health.php
+#   PHP              PHP CLI binary (default: php)
 #
-# Rollback:
-#   ssh root@contraculto.com 'cd /var/www/contraculto/sufi && cp -a index.php.bak-<stamp> index.php'
+# Never uploaded, modified or deleted on the server:
+#   sys/config.php, sys/*.pem, sys/sufi.sqlite*, sys/logs/, sys/cache/,
+#   sys/uploads/, sys/backups/
+# Before uploading, existing code is copied to a fresh mktemp -d directory on
+# the server OUTSIDE REMOTE_DIR, so backups are neither downloadable web files
+# nor deleted by rsync. The rollback command is printed at the end.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HOST="${CONTRACULTO_DEPLOY_HOST:-contraculto.com}"
-REMOTE_DIR="${SUFI_REMOTE_DIR:-/var/www/contraculto/sufi}"
-STAMP="$(date +%Y%m%d-%H%M)"
 PHP_BIN="${PHP:-php}"
 DRY=0
 QUICK=0
 CHECK=0
-
-# Everything that must reach the server. A file missing from these lists is a
-# file that silently does not get deployed — the two outages so far came from
-# exactly that, so --check validates the lists and deploy.sh refuses to start
-# if something is missing.
-APP_FILES=(index.php .htaccess README.md CHANGELOG.md LICENSE templates fonts deploy)
-SYS_FILES=(sys/database.php sys/sufi.sql sys/delivery.php)
-OPS_FILES=(deliver.php health.php backup.sh restore.sh prune.php backfill.php reclassify.php)
 
 for arg in "$@"; do
     case "$arg" in
         --check)   CHECK=1 ;;
         --dry-run) DRY=1 ;;
         --quick)   QUICK=1 ;;
+        -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "usage: $0 [--check] [--dry-run] [--quick]" >&2; exit 2 ;;
     esac
 done
 
-log() { echo "[$(date '+%H:%M:%S')] $*"; }
-die() { echo "⛔ $*" >&2; exit 1; }
+SYS_FILES=(sys/bootstrap.php sys/request.php sys/database.php sys/sufi.sql sys/delivery.php)
+OPS_FILES=(deliver.php health.php backup.sh restore.sh prune.php backfill.php reclassify.php)
 
-manifest_check() {
-    for f in "${APP_FILES[@]}" "${SYS_FILES[@]}"; do
-        [[ -e "$ROOT/$f" ]] || die "missing $f"
-    done
-    for f in "${OPS_FILES[@]}"; do
-        [[ -e "$ROOT/scripts/ops/$f" ]] || die "missing scripts/ops/$f"
-    done
+log() { printf '[deploy] %s\n' "$*"; }
+die() { printf '[deploy] ERROR: %s\n' "$*" >&2; exit 1; }
 
-    find "$ROOT" -name '*.php' -not -path '*/.git/*' -print0 | xargs -0 -n1 "$PHP_BIN" -l > /dev/null
-    for f in "$ROOT"/scripts/ops/*.sh; do bash -n "$f"; done
-}
-
-manifest_check
-
+"$ROOT/scripts/manifest.sh"
 if [[ $CHECK -eq 1 ]]; then
-    log "manifest OK: ${#APP_FILES[@]} app, ${#SYS_FILES[@]} sys, ${#OPS_FILES[@]} ops files"
     exit 0
 fi
 
-log "local files OK"
+: "${DEPLOY_HOST:?DEPLOY_HOST is required, e.g. DEPLOY_HOST=example.com ./scripts/deploy.sh}"
+DEPLOY_USER="${DEPLOY_USER:-root}"
+REMOTE_DIR="${REMOTE_DIR:-${SUFI_REMOTE_DIR:-/var/www/html/sufi}}"
+WWW_USER="${WWW_USER:-www-data}"
+SUFI_BASE_URL="${SUFI_BASE_URL:-https://$DEPLOY_HOST}"
+SUFI_BASE_URL="${SUFI_BASE_URL%/}"
+INSTALL_CRON="${INSTALL_CRON:-1}"
+SKIP_HTTP_SMOKE="${SKIP_HTTP_SMOKE:-0}"
 
-if [[ $QUICK -eq 0 && $DRY -eq 0 ]]; then
-    log "running tests"
-    "$ROOT/scripts/test.sh" || die "tests failed — fix them or use --quick"
-fi
-
-log "checking https://$HOST"
-curl -fsS -o /dev/null "https://$HOST/" || die "site is not responding"
-
-sys_paths=()
-for f in "${SYS_FILES[@]}"; do sys_paths+=("$ROOT/$f"); done
-ops_paths=()
-for f in "${OPS_FILES[@]}"; do ops_paths+=("$ROOT/scripts/ops/$f"); done
+q() { printf '%q' "$1"; }
+REMOTE_Q="$(q "$REMOTE_DIR")"
+DEST="${DEPLOY_USER}@${DEPLOY_HOST}"
+SSH=(ssh -o BatchMode=yes "$DEST")
+RSYNC_SSH="ssh -o BatchMode=yes"
 
 if [[ $DRY -eq 1 ]]; then
-    log "DRY-RUN — changes that would be uploaded to $REMOTE_DIR"
-    rsync -navc --delete \
-        --exclude 'sys/' --exclude '.git/' --exclude 'tests/' --exclude 'scripts/' \
-        --exclude 'docs/' --exclude '.github/' --exclude '*~' \
-        "$ROOT/" "root@$HOST:$REMOTE_DIR/"
-    rsync -navc "${sys_paths[@]}" "root@$HOST:$REMOTE_DIR/sys/"
-    rsync -navc "${ops_paths[@]}" "root@$HOST:$REMOTE_DIR/scripts/ops/"
-    echo
-    log "DRY-RUN — runtime files stay untouched:"
-    echo "  sys/config.php  sys/private.pem  sys/public.pem  sys/sufi.sqlite  sys/logs/"
-    echo
-    log "DRY-RUN — cron entries:"
-    echo "  */15 * * * * www-data php $REMOTE_DIR/scripts/ops/health.php"
-    echo "  * * * * * www-data php $REMOTE_DIR/scripts/ops/deliver.php"
-    echo "  17 4 * * * www-data bash $REMOTE_DIR/scripts/ops/backup.sh"
-    echo "  27 4 * * * www-data php $REMOTE_DIR/scripts/ops/prune.php"
+    log "dry-run rsync preview to $DEST:$REMOTE_DIR (nothing uploaded or changed remotely)"
+    "${SSH[@]}" "test -d $REMOTE_Q" || die "remote dir $REMOTE_DIR does not exist on $DEST"
+    for d in templates fonts deploy; do
+        rsync -an --delete -e "$RSYNC_SSH" "$ROOT/$d/" "$DEST:$REMOTE_DIR/$d/" >/dev/null
+    done
+    rel_files=(index.php .htaccess README.md CHANGELOG.md LICENSE "${SYS_FILES[@]}")
+    for f in "${OPS_FILES[@]}"; do rel_files+=("scripts/ops/$f"); done
+    rsync -anR -e "$RSYNC_SSH" "${rel_files[@]}" "$ROOT/" "$DEST:$REMOTE_DIR/" >/dev/null
+    log "dry-run OK: reviewed ${#rel_files[@]} files plus templates/, fonts/, deploy/"
     exit 0
 fi
 
-log "backing up remote code"
-ssh "root@$HOST" "cd $REMOTE_DIR && cp -a index.php index.php.bak-$STAMP && cp -a templates templates.bak-$STAMP"
+if [[ $QUICK -eq 0 ]]; then
+    log "running tests"
+    "$ROOT/scripts/test.sh" || die "tests failed (or --quick for an emergency hotfix)"
+fi
+
+log "checking remote layout at $DEST:$REMOTE_DIR"
+"${SSH[@]}" "mkdir -p $REMOTE_Q/sys $REMOTE_Q/scripts/ops" || die "cannot create/write $REMOTE_DIR on $DEST"
+if ! "${SSH[@]}" "test -f $REMOTE_Q/sys/config.php"; then
+    die "missing $REMOTE_DIR/sys/config.php on server. Copy sys/config.example.php there, edit it and run again."
+fi
+
+log "backing up current remote code outside the webroot"
+backup_dir="$("${SSH[@]}" "mktemp -d /tmp/sufi-backup-XXXXXXXX")" || die "could not create backup dir on server"
+[[ "$backup_dir" == /tmp/sufi-backup-* ]] || die "unexpected backup dir from server: $backup_dir"
+backup_q="$(q "$backup_dir")"
+"${SSH[@]}" "mkdir -p $backup_q/sys && \
+    { [ ! -f $REMOTE_Q/index.php ] || cp -a $REMOTE_Q/index.php $backup_q/; } && \
+    { [ ! -d $REMOTE_Q/templates ] || cp -a $REMOTE_Q/templates $backup_q/; } && \
+    for f in bootstrap.php request.php database.php sufi.sql delivery.php; do \
+        if [ -f $REMOTE_Q/sys/\$f ]; then cp -a $REMOTE_Q/sys/\$f $backup_q/sys/; fi; \
+    done" || die "remote backup failed; nothing uploaded"
 
 log "uploading application files"
-rsync -a --delete \
-    --exclude 'sys/' --exclude '.git/' --exclude 'tests/' --exclude 'scripts/' \
-    --exclude 'docs/' --exclude '.github/' --exclude '*~' \
-    "$ROOT/" "root@$HOST:$REMOTE_DIR/"
-ssh "root@$HOST" "mkdir -p $REMOTE_DIR/scripts/ops"
-rsync -a "${sys_paths[@]}" "root@$HOST:$REMOTE_DIR/sys/"
-rsync -a "${ops_paths[@]}" "root@$HOST:$REMOTE_DIR/scripts/ops/"
+for d in templates fonts deploy; do
+    rsync -a --delete -e "$RSYNC_SSH" "$ROOT/$d/" "$DEST:$REMOTE_DIR/$d/" || die "rsync failed for $d"
+done
+rel_files=(index.php .htaccess README.md CHANGELOG.md LICENSE "${SYS_FILES[@]}")
+for f in "${OPS_FILES[@]}"; do rel_files+=("scripts/ops/$f"); done
+rsync -aR -e "$RSYNC_SSH" "${rel_files[@]}" "$ROOT/" "$DEST:$REMOTE_DIR/" || die "rsync failed"
 
 log "linting on the server"
-remote_cmd="php -l $REMOTE_DIR/index.php > /dev/null"
+remote_lint="php -l $REMOTE_Q/index.php > /dev/null"
 for f in "${SYS_FILES[@]}"; do
-    case "$f" in
-        *.php) remote_cmd+=" && php -l $REMOTE_DIR/$f > /dev/null" ;;
-    esac
+    case "$f" in *.php) remote_lint+=" && php -l $REMOTE_Q/$f > /dev/null" ;; esac
 done
 for f in "${OPS_FILES[@]}"; do
     case "$f" in
-        *.php) remote_cmd+=" && php -l $REMOTE_DIR/scripts/ops/$f > /dev/null" ;;
-        *.sh)  remote_cmd+=" && bash -n $REMOTE_DIR/scripts/ops/$f" ;;
+        *.php) remote_lint+=" && php -l $REMOTE_Q/scripts/ops/$f > /dev/null" ;;
+        *.sh)  remote_lint+=" && bash -n $REMOTE_Q/scripts/ops/$f" ;;
     esac
 done
-ssh "root@$HOST" "$remote_cmd" || die "syntax error or missing file on server"
+"${SSH[@]}" "$remote_lint" || die "syntax error or missing file on server after upload"
 
-log "installing cron jobs"
-cron_body="# SUFI: health, deliveries, daily backup and inbox pruning\\n"
-cron_body+="*/15 * * * * www-data php $REMOTE_DIR/scripts/ops/health.php >/dev/null 2>&1\\n"
-cron_body+="* * * * * www-data php $REMOTE_DIR/scripts/ops/deliver.php >/dev/null 2>&1\\n"
-cron_body+="17 4 * * * www-data bash $REMOTE_DIR/scripts/ops/backup.sh >/dev/null 2>&1\\n"
-cron_body+="27 4 * * * www-data php $REMOTE_DIR/scripts/ops/prune.php >/dev/null 2>&1\\n"
-ssh "root@$HOST" "printf '$cron_body' > /etc/cron.d/sufi && chmod 644 /etc/cron.d/sufi && cat /etc/cron.d/sufi"
-ssh "root@$HOST" "rm -f /etc/cron.d/sufi-deliver"
+if [[ $INSTALL_CRON == 1 ]]; then
+    log "installing cron jobs in /etc/cron.d/sufi"
+    {
+        echo "# SUFI: health, deliveries, daily backup and inbox pruning"
+        echo "*/15 * * * * $WWW_USER php $REMOTE_DIR/scripts/ops/health.php >/dev/null 2>&1"
+        echo "* * * * * $WWW_USER php $REMOTE_DIR/scripts/ops/deliver.php >/dev/null 2>&1"
+        echo "17 4 * * * $WWW_USER bash $REMOTE_DIR/scripts/ops/backup.sh >/dev/null 2>&1"
+        echo "27 4 * * * $WWW_USER php $REMOTE_DIR/scripts/ops/prune.php >/dev/null 2>&1"
+    } | "${SSH[@]}" "cat > /etc/cron.d/sufi && chmod 644 /etc/cron.d/sufi" \
+        || die "could not write /etc/cron.d/sufi (set INSTALL_CRON=0 to manage cron yourself)"
+fi
 
-log "checking federation endpoints"
-for path in "/.well-known/webfinger" "/ap/actor" "/ap/outbox"; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/activity+json' "https://$HOST$path")
-    log "  $path → $code"
-done
+log "server health check"
+"${SSH[@]}" "cd $REMOTE_Q && (sudo -n -H -u $(q "$WWW_USER") php scripts/ops/health.php 2>/dev/null || php scripts/ops/health.php)" \
+    || die "server health check failed"
 
-code=$(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/authorize_interaction")
-[[ "$code" == "400" ]] || die "authorize_interaction returned $code — is the web server routing it to SUFI?"
-log "  /authorize_interaction → 400 (routed)"
+if [[ $SKIP_HTTP_SMOKE != 1 ]]; then
+    log "HTTP smoke checks against $SUFI_BASE_URL"
+    curl -fsS -o /dev/null -H 'Accept: application/activity+json' "$SUFI_BASE_URL/ap/actor" \
+        || die "GET $SUFI_BASE_URL/ap/actor failed (set SUFI_BASE_URL to your instance URL, or SKIP_HTTP_SMOKE=1)"
+    curl -fsS -o /dev/null "$SUFI_BASE_URL/.well-known/webfinger" \
+        || die "GET $SUFI_BASE_URL/.well-known/webfinger failed"
+    log "HTTP smoke checks OK"
+fi
 
-HANDLE=$(ssh "root@$HOST" "php -r 'include \"$REMOTE_DIR/sys/config.php\"; echo \$username;'")
-curl -fsS "https://$HOST/.well-known/webfinger?resource=acct:$HANDLE@$HOST" | grep -q '"subject"' \
-    || die "webfinger for @$HANDLE@$HOST is broken"
-log "  webfinger for @$HANDLE@$HOST OK"
-
-code=$(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/sufi/")
-[[ "$code" == "200" ]] || die "panel returned $code"
-log "  panel /sufi/ → 200"
-
-code=$(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/ap/fonts/anton-latin.woff2")
-[[ "$code" == "200" ]] || die "font /ap/fonts/anton-latin.woff2 returned $code — self-hosted fonts not served"
-log "  font /ap/fonts/anton-latin.woff2 → 200"
-
-log "health check"
-ssh "root@$HOST" "cd $REMOTE_DIR && sudo -u www-data php scripts/ops/health.php" | sed 's/^/  /' \
-    || log "  health reported problems — see above"
-
-log "recent security log entries (if any)"
-ssh "root@$HOST" "test -f $REMOTE_DIR/sys/logs/security.log && tail -n 5 $REMOTE_DIR/sys/logs/security.log || echo '  none'"
-
-log "✅ deployed"
-echo "Rollback if needed:"
-echo "  ssh root@$HOST 'cd $REMOTE_DIR && cp -a index.php.bak-$STAMP index.php && rm -rf templates && cp -a templates.bak-$STAMP templates'"
+log "deployed SUFI to $DEST:$REMOTE_DIR (code backup: $backup_dir)"
+printf 'rollback on server: cp -a %s/index.php %s/ && cp -a %s/sys/. %s/sys/ && cp -a %s/templates/. %s/templates/\n' \
+    "$backup_q" "$REMOTE_Q" "$backup_q" "$REMOTE_Q" "$backup_q" "$REMOTE_Q"

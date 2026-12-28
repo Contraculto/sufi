@@ -1,7 +1,9 @@
 <?php
+
 namespace SUFI\Templates;
 
-function likes($user_data) {
+function likes($user_data)
+{
     global $base_url, $db_handler;
 
     $rows  = \SUFI\System\Database\get_likes($db_handler);

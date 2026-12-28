@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Restore a SUFI database from a backup.
 #
-#   sudo systemctl stop php8.4-fpm          # so nothing writes during the swap
+#   sudo systemctl stop php8.4-fpm          # stop your PHP-FPM version (8.1-8.5)
 #   ./scripts/ops/restore.sh sys/backups/sufi-20261113-0417.sqlite --yes
-#   sudo systemctl start php8.4-fpm
+#   sudo systemctl start php8.4-fpm         # restart the same PHP-FPM service
 #
 # The current database is kept as sys/sufi.sqlite.pre-restore-<stamp>.
 # Refuses to run without --yes and verifies the backup before copying it.
@@ -13,6 +13,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 db="${SUFI_DB:-$root/sys/sufi.sqlite}"
 php="${PHP:-php}"
+fpm_service="${PHP_FPM_SERVICE:-php$("$php" -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')-fpm}"
+www_user="${WWW_USER:-www-data}"
 src=""
 confirmed=0
 
@@ -26,7 +28,7 @@ done
 
 if [[ -z "$src" || $confirmed -eq 0 ]]; then
     echo "usage: $0 <backup.sqlite> --yes" >&2
-    echo "stop php-fpm first: sudo systemctl stop php8.4-fpm" >&2
+    echo "stop php-fpm first: sudo systemctl stop $fpm_service" >&2
     exit 2
 fi
 
@@ -51,9 +53,9 @@ cp -a "$src" "$db"
 rm -f "$db-wal" "$db-shm"
 
 if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-    chown www-data:www-data "$db"
+    chown "${www_user}:${www_user}" "$db"
     chmod 640 "$db"
 fi
 
 echo "restored $src → $db (integrity ok)"
-echo "start the site again: sudo systemctl start php8.4-fpm"
+echo "start the site again: sudo systemctl start $fpm_service"

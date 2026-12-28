@@ -1,4 +1,5 @@
 <?php
+
 // A throwaway "other server" for the test suite. It serves one actor (bob) and
 // records every activity delivered to its inbox. Started by scripts/test.sh:
 //
@@ -14,7 +15,9 @@ header('Content-Type: application/activity+json');
 
 if ($uri === '/.well-known/webfinger') {
     $name = 'bob';
-    if (preg_match('/acct:([^@]+)@/', (string) ($_GET['resource'] ?? ''), $m)) { $name = $m[1]; }
+    if (preg_match('/acct:([^@]+)@/', (string) ($_GET['resource'] ?? ''), $m)) {
+        $name = $m[1];
+    }
     echo json_encode([
         'subject' => "acct:{$name}@{$host}",
         'links'   => [[
@@ -44,6 +47,11 @@ if ($uri === '/u/bob' || $uri === '/u/carol') {
             'publicKeyPem' => $details['key'],
         ],
     ]);
+    exit;
+}
+
+if ($uri === '/big-actor.json') {
+    echo json_encode(['type' => 'Person', 'id' => "http://{$host}/big-actor.json", 'pad' => str_repeat('x', 3 * 1024 * 1024)]);
     exit;
 }
 

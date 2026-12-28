@@ -1,6 +1,9 @@
 <?php
+
 // SUFI test suite. Runs against the sandbox started by scripts/test.sh.
-// Plain PHP: no PHPUnit, no composer, no network access beyond localhost.
+// Plain PHP harness, an accepted exception to the workspace PHP rule (plan
+// 0056): single-file app, no Composer/PHPUnit tree. See docs/architecture.md.
+// No network access beyond localhost.
 
 declare(strict_types=1);
 
@@ -18,11 +21,13 @@ $failures = 0;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-function section(string $name): void {
+function section(string $name): void
+{
     echo "\n\033[1m{$name}\033[0m\n";
 }
 
-function check(string $label, $expected, $actual): void {
+function check(string $label, $expected, $actual): void
+{
     global $count, $failures;
     $count++;
     if ($expected === $actual) {
@@ -35,13 +40,15 @@ function check(string $label, $expected, $actual): void {
     echo "       actual:   " . var_export($actual, true) . "\n";
 }
 
-function expect(string $label, int $status, array $response): array {
+function expect(string $label, int $status, array $response): array
+{
     check("{$label} → {$status}", $status, $response[0]);
     return $response;
 }
 
 /** @return array{0:int,1:array<string,array<int,string>>,2:string} */
-function http(string $method, string $url, ?string $body = null, array $headers = [], ?string &$jar = null): array {
+function http(string $method, string $url, ?string $body = null, array $headers = [], ?string &$jar = null): array
+{
     $headers[] = 'Connection: close';
     if ($jar !== null && $jar !== '') {
         $headers[] = 'Cookie: ' . $jar;
@@ -86,14 +93,27 @@ function http(string $method, string $url, ?string $body = null, array $headers 
     return [$status, $out, (string) $response];
 }
 
-function post(string $url, array $fields, ?string &$jar = null): array {
-    return http('POST', $url, http_build_query($fields),
-        ['Content-Type: application/x-www-form-urlencoded'], $jar);
+function post(string $url, array $fields, ?string &$jar = null): array
+{
+    return http(
+        'POST',
+        $url,
+        http_build_query($fields),
+        ['Content-Type: application/x-www-form-urlencoded'],
+        $jar
+    );
 }
 
-function sign_post(string $url, array $payload, string $key_path, string $key_id,
-    ?string $send_body = null, string $digest_algo = 'sha256', string $digest_label = 'SHA-256',
-    ?string $date_override = null): array {
+function sign_post(
+    string $url,
+    array $payload,
+    string $key_path,
+    string $key_id,
+    ?string $send_body = null,
+    string $digest_algo = 'sha256',
+    string $digest_label = 'SHA-256',
+    ?string $date_override = null
+): array {
     $json   = json_encode($payload);
     $parts  = parse_url($url);
     $host   = $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
@@ -114,7 +134,13 @@ function sign_post(string $url, array $payload, string $key_path, string $key_id
     ]);
 }
 
-function rfc9421_post(string $url, array $payload, string $key_path, string $key_id, array $opts = []): array {
+function rfc9421_post(
+    string $url,
+    array $payload,
+    string $key_path,
+    string $key_id,
+    array $opts = []
+): array {
     $json   = json_encode($payload);
     $parts  = parse_url($url);
     $host   = $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
@@ -162,25 +188,30 @@ function rfc9421_post(string $url, array $payload, string $key_path, string $key
     return http('POST', $url, $json, $headers);
 }
 
-function json_body(array $response): array {
+function json_body(array $response): array
+{
     return json_decode($response[2], true) ?: [];
 }
 
-function db(string $path, string $sql, array $params = []): array {
+function db(string $path, string $sql, array $params = []): array
+{
     $stmt = (new PDO('sqlite:' . $path))->prepare($sql);
     $stmt->execute($params);
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
-function token(string $html): ?string {
+function token(string $html): ?string
+{
     return preg_match('/const CSRF_TOKEN = "([^"]+)"/', $html, $m) ? $m[1] : null;
 }
 
-function png_chunk(string $type, string $data): string {
+function png_chunk(string $type, string $data): string
+{
     return pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
 }
 
-function png_bytes(int $width, int $height): string {
+function png_bytes(int $width, int $height): string
+{
     $raw = str_repeat("\x00" . str_repeat("\x00", $width), $height);
     return "\x89PNG\r\n\x1a\n"
         . png_chunk('IHDR', pack('NNCCCCC', $width, $height, 8, 0, 0, 0, 0))
@@ -189,13 +220,15 @@ function png_bytes(int $width, int $height): string {
 }
 
 /** Header-only PNG: enough for getimagesize, no image data. */
-function png_header(int $width, int $height): string {
+function png_header(int $width, int $height): string
+{
     return "\x89PNG\r\n\x1a\n"
         . png_chunk('IHDR', pack('NNCCCCC', $width, $height, 8, 0, 0, 0, 0))
         . png_chunk('IEND', '');
 }
 
-function multipart(array $fields, string $filename, string $type, string $data): array {
+function multipart(array $fields, string $filename, string $type, string $data): array
+{
     $boundary = '----sufi' . bin2hex(random_bytes(8));
     $body     = '';
     foreach ($fields as $key => $value) {
@@ -207,7 +240,8 @@ function multipart(array $fields, string $filename, string $type, string $data):
     return [$body, 'Content-Type: multipart/form-data; boundary=' . $boundary];
 }
 
-function form_token(string $html): ?string {
+function form_token(string $html): ?string
+{
     return preg_match('/name="csrf_token" value="([^"]+)"/', $html, $m) ? $m[1] : null;
 }
 
@@ -252,8 +286,11 @@ section('Routing');
 
 $r = expect('profile page', 200, http('GET', "{$instance}/"));
 check('profile shows handle', true, str_contains($r[2], 'alice@' . parse_url($instance, PHP_URL_HOST) . ':' . parse_url($instance, PHP_URL_PORT)));
-check('profile page sends a CSP', true,
-    str_contains(implode(',', $r[1]['content-security-policy'] ?? []), "default-src 'none'"));
+check(
+    'profile page sends a CSP',
+    true,
+    str_contains(implode(',', $r[1]['content-security-policy'] ?? []), "default-src 'none'")
+);
 expect('@handle page', 200, http('GET', "{$instance}/@alice"));
 expect('unknown path', 404, http('GET', "{$instance}/nope"));
 expect('fonts served in dev', 200, http('GET', "{$instance}/fonts/anton-latin.woff2"));
@@ -359,8 +396,11 @@ check('content warning summary', true, str_contains((string) ($cw['summary'] ?? 
 check('content warning sensitive', true, $cw['sensitive'] ?? null);
 
 $r = expect('profile page with a content warning', 200, http('GET', "{$instance}/"));
-check('content warning is collapsed on the profile', true,
-    str_contains($r[2], '<details class="cw">') && str_contains($r[2], 'reveal entry'));
+check(
+    'content warning is collapsed on the profile',
+    true,
+    str_contains($r[2], '<details class="cw">') && str_contains($r[2], 'reveal entry')
+);
 
 $r = post("{$instance}/ap/post", ['content' => 'x', 'visibility' => 'secret', 'password' => 'testpass']);
 check('invalid visibility rejected', 400, $r[0]);
@@ -379,7 +419,9 @@ check('mention is linked', true, str_contains($tagged['content'] ?? '', 'class="
 check('hashtag is linked', true, str_contains($tagged['content'] ?? '', 'class="hashtag"'));
 
 $by_name = [];
-foreach ($tagged['tag'] ?? [] as $tag) { $by_name[$tag['name']] = $tag; }
+foreach ($tagged['tag'] ?? [] as $tag) {
+    $by_name[$tag['name']] = $tag;
+}
 check('remote mention resolved', "{$remote}/u/bob", $by_name["@bob@{$remote_host}"]['href'] ?? null);
 check('self mention resolved', "{$instance}/ap/actor", $by_name["@alice@{$local_host}"]['href'] ?? null);
 check('hashtag tag href', "{$instance}/tags/hola", $by_name['#Hola']['href'] ?? null);
@@ -462,15 +504,24 @@ check('panel BASE is instance root', true, str_contains($r[2], 'const BASE = ' .
 $csrf = token($r[2]);
 check('panel exposes csrf token', true, $csrf !== null);
 expect('private post URL with a session', 200, http('GET', (string) $private['id'], null, [], $jar));
-check('every tab button has an id', true,
+check(
+    'every tab button has an id',
+    true,
     str_contains($r[2], 'id="tab-posts"') && str_contains($r[2], 'id="tab-timeline"')
     && str_contains($r[2], 'id="tab-inbox"')
-    && str_contains($r[2], 'id="tab-people"') && str_contains($r[2], 'id="tab-profile"'));
-check('timeline is the default tab', true,
+    && str_contains($r[2], 'id="tab-people"') && str_contains($r[2], 'id="tab-profile"')
+);
+check(
+    'timeline is the default tab',
+    true,
     str_contains($r[2], 'class="tab active" id="tab-timeline"')
-    && str_contains($r[2], 'id="panel-posts" style="display:none"'));
-check('avatar upload field present', true,
-    str_contains($r[2], 'id="avatar-file"') && str_contains($r[2], 'id="avatar-preview"'));
+    && str_contains($r[2], 'id="panel-posts" style="display:none"')
+);
+check(
+    'avatar upload field present',
+    true,
+    str_contains($r[2], 'id="avatar-file"') && str_contains($r[2], 'id="avatar-preview"')
+);
 
 $node = trim((string) @shell_exec('command -v node 2>/dev/null'));
 if ($node !== '' && preg_match('#<script>(.*?)</script>#s', $r[2], $script_match)) {
@@ -637,8 +688,13 @@ check('actor summary updated', 'new bio', json_body($r)['summary'] ?? null);
 
 $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==');
 [$body, $type] = multipart([], 'pixel.png', 'image/png', $png);
-$r = expect('image upload', 200, http('POST', "{$instance}/ap/upload", $body,
-    [$type, 'X-CSRF-Token: ' . $csrf], $jar));
+$r = expect('image upload', 200, http(
+    'POST',
+    "{$instance}/ap/upload",
+    $body,
+    [$type, 'X-CSRF-Token: ' . $csrf],
+    $jar
+));
 $media = json_body($r);
 check('upload returns local url', true, str_starts_with((string) ($media['url'] ?? ''), "{$instance}/ap/media/"));
 check('upload media type', 'image/png', $media['mediaType'] ?? null);
@@ -671,8 +727,13 @@ check('media content type', true, str_contains(implode(',', $r[1]['content-type'
 check('media bytes round-trip', $png, $r[2]);
 
 [$body, $type] = multipart([], 'pixel2.png', 'image/png', $png);
-$r = expect('second image upload', 200, http('POST', "{$instance}/ap/upload", $body,
-    [$type, 'X-CSRF-Token: ' . $csrf], $jar));
+$r = expect('second image upload', 200, http(
+    'POST',
+    "{$instance}/ap/upload",
+    $body,
+    [$type, 'X-CSRF-Token: ' . $csrf],
+    $jar
+));
 $media2 = json_body($r);
 
 $r = expect('post with two attachments', 200, post("{$instance}/ap/post", [
@@ -705,8 +766,13 @@ check('attachment removed with post', false, is_file($media2_file));
 
 // A post file that is also the current avatar must survive the post's deletion.
 [$body, $type] = multipart([], 'avatar2.png', 'image/png', $png);
-$r = expect('avatar-shared upload', 200, http('POST', "{$instance}/ap/upload", $body,
-    [$type, 'X-CSRF-Token: ' . $csrf], $jar));
+$r = expect('avatar-shared upload', 200, http(
+    'POST',
+    "{$instance}/ap/upload",
+    $body,
+    [$type, 'X-CSRF-Token: ' . $csrf],
+    $jar
+));
 $shared = json_body($r);
 $r = expect('post sharing the avatar file', 200, post("{$instance}/ap/post", [
     'content' => 'post using the avatar file', 'attachment' => $shared['url'], 'csrf_token' => $csrf,
@@ -723,8 +789,13 @@ check('avatar file survives post deletion', true, is_file($shared_file));
 // Dimension limits: large images are downscaled when GD is available, and
 // decompression bombs are rejected before decoding.
 [$body, $type] = multipart([], 'wide.png', 'image/png', png_bytes(3000, 100));
-$r = expect('wide image upload', 200, http('POST', "{$instance}/ap/upload", $body,
-    [$type, 'X-CSRF-Token: ' . $csrf], $jar));
+$r = expect('wide image upload', 200, http(
+    'POST',
+    "{$instance}/ap/upload",
+    $body,
+    [$type, 'X-CSRF-Token: ' . $csrf],
+    $jar
+));
 $wide = json_body($r);
 $wide_file = $root_dir . '/sys/uploads/' . basename((string) parse_url($wide['url'], PHP_URL_PATH));
 $wide_dim  = getimagesize($wide_file);
@@ -790,8 +861,13 @@ expect('garbage signature', 401, http('POST', $inbox, json_encode($follow), [
 expect('unsupported digest algorithm', 401, sign_post($inbox, $follow, $key, $keyId, null, 'md5', 'MD5'));
 
 // Signed over the original body, but a different body is sent: digest must fail.
-expect('tampered body', 401, sign_post($inbox, $follow, $key, $keyId,
-    json_encode(['type' => 'Like', 'actor' => $actorU, 'object' => "{$instance}/ap/actor"])));
+expect('tampered body', 401, sign_post(
+    $inbox,
+    $follow,
+    $key,
+    $keyId,
+    json_encode(['type' => 'Like', 'actor' => $actorU, 'object' => "{$instance}/ap/actor"])
+));
 
 // Signature made with a key the actor does not publish.
 $evil_key = dirname($key) . '/evil.pem';
@@ -811,8 +887,11 @@ check('follower stored', 1, count(db($db_path, 'SELECT * FROM Follower')));
 check('Accept delivered to follower', true, str_contains((string) file_get_contents($rlog), '"type":"Accept"'));
 
 // A different actor must not be able to accept a Follow sent to someone else.
-db($db_path, "INSERT INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
-    ["{$remote}/u/carol", "{$remote}/inbox", '{}', 'carol-follow-1']);
+db(
+    $db_path,
+    "INSERT INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
+    ["{$remote}/u/carol", "{$remote}/inbox", '{}', 'carol-follow-1']
+);
 expect('Accept from the wrong actor is ignored', 202, sign_post($inbox, [
     '@context' => 'https://www.w3.org/ns/activitystreams',
     'id'       => "{$actorU}#accepts/foreign",
@@ -820,13 +899,20 @@ expect('Accept from the wrong actor is ignored', 202, sign_post($inbox, [
     'actor'    => $actorU,
     'object'   => ['id' => 'carol-follow-1', 'type' => 'Follow', 'actor' => "{$remote}/u/carol", 'object' => "{$instance}/ap/actor"],
 ], $key, $keyId));
-check('foreign follow stays pending', 'pending',
-    db($db_path, 'SELECT state FROM Following WHERE actor_uri = ?', ["{$remote}/u/carol"])[0]['state'] ?? null);
+check(
+    'foreign follow stays pending',
+    'pending',
+    db($db_path, 'SELECT state FROM Following WHERE actor_uri = ?', ["{$remote}/u/carol"])[0]['state'] ?? null
+);
 db($db_path, 'DELETE FROM Following WHERE actor_uri = ?', ["{$remote}/u/carol"]);
 
 // The panel should show a readable handle, not the raw actor URI.
-$r = expect('people after follow', 200, http('GET', "{$instance}/ap/people",
-    json_encode(['password' => 'testpass']), ['Content-Type: application/json']));
+$r = expect('people after follow', 200, http(
+    'GET',
+    "{$instance}/ap/people",
+    json_encode(['password' => 'testpass']),
+    ['Content-Type: application/json']
+));
 $people = json_body($r);
 check('follower handle', '@bob@' . parse_url($remote, PHP_URL_HOST) . ':' . parse_url($remote, PHP_URL_PORT), $people['followers'][0]['handle'] ?? null);
 check('follower name', 'Bob', $people['followers'][0]['name'] ?? null);
@@ -847,8 +933,11 @@ expect('signed Update actor', 202, sign_post($inbox, [
         'endpoints'         => ['sharedInbox' => "{$remote}/inbox"],
     ],
 ], $key, $keyId));
-check('follower data refreshed', true,
-    str_contains((string) (db($db_path, 'SELECT data FROM Follower WHERE actor_uri = ?', [$actorU])[0]['data'] ?? ''), 'Bob Renamed'));
+check(
+    'follower data refreshed',
+    true,
+    str_contains((string) (db($db_path, 'SELECT data FROM Follower WHERE actor_uri = ?', [$actorU])[0]['data'] ?? ''), 'Bob Renamed')
+);
 
 $note_uri = "{$instance}/ap/post/abc123";
 $like = [
@@ -879,12 +968,18 @@ $auth_body   = json_encode(['password' => 'testpass']);
 
 $r = expect('empty inbox listing', 200, http('GET', "{$instance}/ap/inbox", $auth_body, $auth_header));
 check('inbox response has entries and unread', true, isset(json_body($r)['entries'], json_body($r)['unread']));
-check('dropped create is not in the inbox', false,
-    str_contains(json_encode(json_body($r)['entries']), 'hello from bob'));
+check(
+    'dropped create is not in the inbox',
+    false,
+    str_contains(json_encode(json_body($r)['entries']), 'hello from bob')
+);
 
 // Follow bob: now what he posts belongs in the timeline, not the inbox.
-db($db_path, "INSERT OR REPLACE INTO Following (actor_uri, inbox, data) VALUES (?, ?, ?)",
-    [$actorU, "{$remote}/inbox", json_encode(['preferredUsername' => 'bob', 'name' => 'Bob'])]);
+db(
+    $db_path,
+    "INSERT OR REPLACE INTO Following (actor_uri, inbox, data) VALUES (?, ?, ?)",
+    [$actorU, "{$remote}/inbox", json_encode(['preferredUsername' => 'bob', 'name' => 'Bob'])]
+);
 
 $create_timeline = $create_remote;
 $create_timeline['id'] = "{$actorU}#creates/2";
@@ -899,8 +994,11 @@ check('timeline item has readable handle', '@bob@' . $hostport, $first['actor_ha
 check('timeline item kind is post', 'post', $first['kind'] ?? null);
 check('timeline item has preview', true, str_contains((string) ($first['preview'] ?? ''), 'hello from bob'));
 $r = expect('inbox after timeline', 200, http('GET', "{$instance}/ap/inbox", $auth_body, $auth_header));
-check('timeline post stays out of the inbox', false,
-    str_contains(json_encode(json_body($r)['entries']), 'hello from bob'));
+check(
+    'timeline post stays out of the inbox',
+    false,
+    str_contains(json_encode(json_body($r)['entries']), 'hello from bob')
+);
 expect('timeline without auth', 401, http('GET', "{$instance}/ap/timeline"));
 
 // A reply inside a thread we carry (bob answers his own post) is timeline
@@ -921,14 +1019,22 @@ expect('reply in followed thread', 202, sign_post($inbox, [
 $r = expect('timeline after thread reply', 200, http('GET', "{$instance}/ap/timeline?limit=5", $auth_body, $auth_header));
 $tl_thread = null;
 foreach (json_body($r)['entries'] as $e) {
-    if (str_contains((string) ($e['preview'] ?? ''), 'answering my own post')) { $tl_thread = $e; }
+    if (str_contains((string) ($e['preview'] ?? ''), 'answering my own post')) {
+        $tl_thread = $e;
+    }
 }
 check('thread reply listed in timeline', true, $tl_thread !== null);
 check('timeline reply is a reply kind', 'reply', $tl_thread['kind'] ?? null);
-check('timeline parent resolves to stored post', true,
-    str_contains((string) ($tl_thread['parent']['preview'] ?? ''), 'hello from bob'));
-check('thread reply stays out of the inbox', 0,
-    count(db($db_path, "SELECT * FROM InboxItem WHERE scope = 'inbox' AND object_uri = ?", ["{$remote}/notes/tl-reply-1"])));
+check(
+    'timeline parent resolves to stored post',
+    true,
+    str_contains((string) ($tl_thread['parent']['preview'] ?? ''), 'hello from bob')
+);
+check(
+    'thread reply stays out of the inbox',
+    0,
+    count(db($db_path, "SELECT * FROM InboxItem WHERE scope = 'inbox' AND object_uri = ?", ["{$remote}/notes/tl-reply-1"]))
+);
 
 // Classification: reply, mention, boost, like.
 $reply_create = [
@@ -1065,8 +1171,12 @@ check('no standalone items on reply page', 0, count(array_filter($entries, fn($e
 
 $thread = null;
 foreach ($entries as $e) {
-    if ($e['type'] !== 'group') { continue; }
-    if ($e['parent_uri'] === $parent_uri) { $thread = $e; }
+    if ($e['type'] !== 'group') {
+        continue;
+    }
+    if ($e['parent_uri'] === $parent_uri) {
+        $thread = $e;
+    }
 }
 check('thread group found', true, $thread !== null);
 check('thread group count', 2, (int) ($thread['count'] ?? 0));
@@ -1084,23 +1194,34 @@ check('second reply has no children', true, empty($thread['replies'][1]['has_chi
 $r = expect('orphan in timeline', 200, http('GET', "{$instance}/ap/timeline?limit=20", $auth_body, $auth_header));
 $orphan_timeline = null;
 foreach (json_body($r)['entries'] as $e) {
-    if (str_contains((string) ($e['preview'] ?? ''), 'orphan fold')) { $orphan_timeline = $e; }
+    if (str_contains((string) ($e['preview'] ?? ''), 'orphan fold')) {
+        $orphan_timeline = $e;
+    }
 }
 check('orphan reply kept in timeline', true, $orphan_timeline !== null);
 check('orphan timeline parent is remote', false, (bool) ($orphan_timeline['parent']['local'] ?? true));
-check('orphan reply not in the inbox', 0,
-    count(db($db_path, "SELECT * FROM InboxItem WHERE scope = 'inbox' AND object_uri = ?", ["{$remote}/notes/fold-4"])));
+check(
+    'orphan reply not in the inbox',
+    0,
+    count(db($db_path, "SELECT * FROM InboxItem WHERE scope = 'inbox' AND object_uri = ?", ["{$remote}/notes/fold-4"]))
+);
 
 // Timeline pagination walks the same cursor contract as the inbox.
 $r = expect('timeline page one', 200, http('GET', "{$instance}/ap/timeline?limit=1", $auth_body, $auth_header));
 $tl_page1 = json_body($r);
 check('timeline page holds one', 1, count($tl_page1['entries']));
 check('timeline exposes cursor', true, !empty($tl_page1['next_before_id']));
-$r = expect('timeline page two', 200,
-    http('GET', "{$instance}/ap/timeline?limit=1&before_id=" . $tl_page1['next_before_id'], $auth_body, $auth_header));
+$r = expect(
+    'timeline page two',
+    200,
+    http('GET', "{$instance}/ap/timeline?limit=1&before_id=" . $tl_page1['next_before_id'], $auth_body, $auth_header)
+);
 $tl_page2 = json_body($r);
-check('timeline cursor returns the next entry', true,
-    (int) ($tl_page2['entries'][0]['id'] ?? 0) < (int) ($tl_page1['entries'][0]['id'] ?? 0));
+check(
+    'timeline cursor returns the next entry',
+    true,
+    (int) ($tl_page2['entries'][0]['id'] ?? 0) < (int) ($tl_page1['entries'][0]['id'] ?? 0)
+);
 
 // Pagination consumes folded rows: limit=2 over four replies gives one page
 // of two groups, and the cursor lands on the oldest consumed reply.
@@ -1108,8 +1229,11 @@ $r = expect('fold page one', 200, http('GET', "{$instance}/ap/inbox?unread=1&lim
 $page1 = json_body($r);
 check('fold page one has two groups', 2, count($page1['entries']));
 check('fold page one continues', true, !empty($page1['next_before_id']));
-check('cursor is oldest consumed reply', (int) $page1['next_before_id'],
-    (int) $page1['entries'][1]['replies'][0]['id']);
+check(
+    'cursor is oldest consumed reply',
+    (int) $page1['next_before_id'],
+    (int) $page1['entries'][1]['replies'][0]['id']
+);
 
 $r = expect('fold page two', 200, http('GET', "{$instance}/ap/inbox?unread=1&limit=2&before_id=" . $page1['next_before_id'], $auth_body, $auth_header));
 $page2 = json_body($r);
@@ -1132,7 +1256,9 @@ expect('strand outer reply', 202, sign_post($inbox, $mk_reply('strand-b', 'outer
 $r = expect('strand inbox', 200, http('GET', "{$instance}/ap/inbox?limit=30", $auth_body, $auth_header));
 $strand_group = null;
 foreach (json_body($r)['entries'] as $e) {
-    if (($e['parent_uri'] ?? '') === $strand_uri) { $strand_group = $e; }
+    if (($e['parent_uri'] ?? '') === $strand_uri) {
+        $strand_group = $e;
+    }
 }
 check('strand group found', true, $strand_group !== null);
 check('strand group count', 1, (int) ($strand_group['count'] ?? 0));
@@ -1155,9 +1281,15 @@ $r = expect('mid inbox', 200, http('GET', "{$instance}/ap/inbox?limit=30", $auth
 $mid_group = null;
 $top_level_mids = 0;
 foreach (json_body($r)['entries'] as $e) {
-    if ($e['type'] !== 'group') { continue; }
-    if ($e['parent_uri'] === $mid_uri) { $mid_group = $e; }
-    if ($e['parent_uri'] === "{$remote}/notes/mid-b") { $top_level_mids++; }
+    if ($e['type'] !== 'group') {
+        continue;
+    }
+    if ($e['parent_uri'] === $mid_uri) {
+        $mid_group = $e;
+    }
+    if ($e['parent_uri'] === "{$remote}/notes/mid-b") {
+        $top_level_mids++;
+    }
 }
 check('mid thread group found', true, $mid_group !== null);
 check('mid thread count', 1, (int) ($mid_group['count'] ?? 0));
@@ -1178,8 +1310,12 @@ db($db_path, "UPDATE InboxItem SET scope = 'inbox' WHERE object_uri = ?", [$self
 $count_note = function (array $group) use (&$count_note, $self_uri) {
     $n = 0;
     foreach ($group['replies'] as $r) {
-        if (($r['object_uri'] ?? '') === $self_uri) { $n++; }
-        if (!empty($r['children'])) { $n += $count_note($r['children']); }
+        if (($r['object_uri'] ?? '') === $self_uri) {
+            $n++;
+        }
+        if (!empty($r['children'])) {
+            $n += $count_note($r['children']);
+        }
     }
     return $n;
 };
@@ -1188,9 +1324,13 @@ $r = expect('self-ref inbox', 200, http('GET', "{$instance}/ap/inbox?limit=30", 
 $self_group = null;
 $self_count = 0;
 foreach (json_body($r)['entries'] as $e) {
-    if ($e['type'] !== 'group') { continue; }
+    if ($e['type'] !== 'group') {
+        continue;
+    }
     $self_count += $count_note($e);
-    if (($e['parent_uri'] ?? '') === $self_uri) { $self_group = $e; }
+    if (($e['parent_uri'] ?? '') === $self_uri) {
+        $self_group = $e;
+    }
 }
 check('self-ref group found', true, $self_group !== null);
 check('self-ref note appears once', 1, $self_count);
@@ -1206,7 +1346,9 @@ expect('readmix two', 202, sign_post($inbox, $mk_reply('readmix-2', 'second read
 $find_group = function (string $uri) use ($instance, $auth_body, $auth_header) {
     $r = http('GET', "{$instance}/ap/inbox?limit=30", $auth_body, $auth_header);
     foreach (json_body($r)['entries'] as $e) {
-        if (($e['parent_uri'] ?? '') === $uri) { return $e; }
+        if (($e['parent_uri'] ?? '') === $uri) {
+            return $e;
+        }
     }
     return null;
 };
@@ -1232,7 +1374,9 @@ expect('reply to entity parent', 202, sign_post($inbox, $mk_reply('fold-5', 'tas
 $r = expect('entity parent group', 200, http('GET', "{$instance}/ap/inbox?unread=1&limit=20", $auth_body, $auth_header));
 $entity_group = null;
 foreach (json_body($r)['entries'] as $e) {
-    if (($e['parent_uri'] ?? '') === $entity_uri) { $entity_group = $e; }
+    if (($e['parent_uri'] ?? '') === $entity_uri) {
+        $entity_group = $e;
+    }
 }
 check('entity parent group found', true, $entity_group !== null);
 check('entity parent is plain text', 'salt & pepper', trim((string) ($entity_group['parent']['content'] ?? '')));
@@ -1259,8 +1403,12 @@ $r = expect('mention thread inbox', 200, http('GET', "{$instance}/ap/inbox?limit
 $mention_item  = null;
 $mention_group = null;
 foreach (json_body($r)['entries'] as $e) {
-    if ($e['type'] === 'item' && ($e['item']['object_uri'] ?? '') === $mention_uri) { $mention_item = $e['item']; }
-    if ($e['type'] === 'group' && ($e['parent_uri'] ?? '') === $mention_uri) { $mention_group = $e; }
+    if ($e['type'] === 'item' && ($e['item']['object_uri'] ?? '') === $mention_uri) {
+        $mention_item = $e['item'];
+    }
+    if ($e['type'] === 'group' && ($e['parent_uri'] ?? '') === $mention_uri) {
+        $mention_group = $e;
+    }
 }
 check('mentioned post listed as item', true, $mention_item !== null);
 check('mention has no standalone group', true, $mention_group === null);
@@ -1286,8 +1434,11 @@ check('new post delivered to follower inbox', true, str_contains((string) file_g
 $rfc_follow = $follow;
 $rfc_follow['id'] = "{$actorU}#follows/rfc";
 expect('rfc9421 signed Follow', 202, rfc9421_post($inbox, $rfc_follow, $key, $keyId));
-check('rfc9421 follow stored', 1,
-    count(db($db_path, 'SELECT * FROM Follower WHERE follow_id = ?', [$rfc_follow['id']])));
+check(
+    'rfc9421 follow stored',
+    1,
+    count(db($db_path, 'SELECT * FROM Follower WHERE follow_id = ?', [$rfc_follow['id']]))
+);
 
 expect('signed Undo Follow', 202, sign_post($inbox, [
     '@context' => 'https://www.w3.org/ns/activitystreams',
@@ -1299,11 +1450,18 @@ expect('signed Undo Follow', 202, sign_post($inbox, [
 check('follower removed', 0, count(db($db_path, 'SELECT * FROM Follower')));
 
 // Unfollowing from the panel works by actor URI: no webfinger round-trip.
-db($db_path, "INSERT OR REPLACE INTO Following (actor_uri, inbox, data) VALUES (?, ?, ?)",
-    [$actorU, "{$remote}/inbox", json_encode(['preferredUsername' => 'bob', 'name' => 'Bob'])]);
+db(
+    $db_path,
+    "INSERT OR REPLACE INTO Following (actor_uri, inbox, data) VALUES (?, ?, ?)",
+    [$actorU, "{$remote}/inbox", json_encode(['preferredUsername' => 'bob', 'name' => 'Bob'])]
+);
 
-$r = expect('people lists following', 200, http('GET', "{$instance}/ap/people",
-    json_encode(['password' => 'testpass']), ['Content-Type: application/json']));
+$r = expect('people lists following', 200, http(
+    'GET',
+    "{$instance}/ap/people",
+    json_encode(['password' => 'testpass']),
+    ['Content-Type: application/json']
+));
 check('following handle', '@bob@' . parse_url($remote, PHP_URL_HOST) . ':' . parse_url($remote, PHP_URL_PORT), json_body($r)['following'][0]['handle'] ?? null);
 
 expect('unfollow by uri', 200, post("{$instance}/ap/action", ['user' => $actorU, 'action' => 'Unfollow', 'password' => 'testpass']));
@@ -1409,8 +1567,12 @@ check('block stored', 1, count(db($db_path, 'SELECT * FROM Block')));
 check('blocking drops the follower', 0, count(db($db_path, 'SELECT * FROM Follower')));
 check('Block activity delivered', true, str_contains((string) file_get_contents($rlog), '"type":"Block"'));
 
-$r = expect('people lists blocked', 200, http('GET', "{$instance}/ap/people",
-    json_encode(['password' => 'testpass']), ['Content-Type: application/json']));
+$r = expect('people lists blocked', 200, http(
+    'GET',
+    "{$instance}/ap/people",
+    json_encode(['password' => 'testpass']),
+    ['Content-Type: application/json']
+));
 check('blocked handle', '@bob@' . $hostport, json_body($r)['blocked'][0]['handle'] ?? null);
 
 // Dropped before signature verification: no fetch, no write.
@@ -1440,8 +1602,11 @@ check('deleted account dropped as follower', 0, count(db($db_path, 'SELECT * FRO
 section('Follow state');
 
 $accept_id = "{$actorU}#follows/accept-1";
-db($db_path, "INSERT INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
-    [$actorU, "{$remote}/inbox", '{"preferredUsername":"bob"}', $accept_id]);
+db(
+    $db_path,
+    "INSERT INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
+    [$actorU, "{$remote}/inbox", '{"preferredUsername":"bob"}', $accept_id]
+);
 
 expect('signed Accept', 202, sign_post($inbox, [
     '@context' => 'https://www.w3.org/ns/activitystreams',
@@ -1450,12 +1615,18 @@ expect('signed Accept', 202, sign_post($inbox, [
     'actor'    => $actorU,
     'object'   => ['id' => $accept_id, 'type' => 'Follow', 'actor' => "{$instance}/ap/actor", 'object' => $actorU],
 ], $key, $keyId));
-check('follow marked accepted', 'accepted',
-    db($db_path, 'SELECT state FROM Following WHERE follow_id = ?', [$accept_id])[0]['state'] ?? null);
+check(
+    'follow marked accepted',
+    'accepted',
+    db($db_path, 'SELECT state FROM Following WHERE follow_id = ?', [$accept_id])[0]['state'] ?? null
+);
 
 $reject_id = "{$actorU}#follows/reject-1";
-db($db_path, "INSERT OR REPLACE INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
-    [$actorU, "{$remote}/inbox", '{}', $reject_id]);
+db(
+    $db_path,
+    "INSERT OR REPLACE INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, ?, ?, 'pending')",
+    [$actorU, "{$remote}/inbox", '{}', $reject_id]
+);
 
 expect('signed Reject', 202, sign_post($inbox, [
     '@context' => 'https://www.w3.org/ns/activitystreams',
@@ -1475,8 +1646,11 @@ expect('follow with tracked id', 202, sign_post($inbox, [
     'actor'    => $actorU,
     'object'   => "{$instance}/ap/actor",
 ], $key, $keyId));
-check('follower stored with follow id', true,
-    (bool) db($db_path, 'SELECT * FROM Follower WHERE follow_id = ?', [$undo_follow_id]));
+check(
+    'follower stored with follow id',
+    true,
+    (bool) db($db_path, 'SELECT * FROM Follower WHERE follow_id = ?', [$undo_follow_id])
+);
 
 expect('undo by activity id', 202, sign_post($inbox, [
     '@context' => 'https://www.w3.org/ns/activitystreams',
@@ -1488,8 +1662,11 @@ expect('undo by activity id', 202, sign_post($inbox, [
 check('undo-by-id removed follower', 0, count(db($db_path, 'SELECT * FROM Follower')));
 
 // An actor must not be able to undo someone else's Follow by quoting its id.
-db($db_path, "INSERT OR REPLACE INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, '{}', ?, 'pending')",
-    ["{$remote}/u/carol", "{$remote}/inbox", 'carol-follow-foreign']);
+db(
+    $db_path,
+    "INSERT OR REPLACE INTO Following (actor_uri, inbox, data, follow_id, state) VALUES (?, ?, '{}', ?, 'pending')",
+    ["{$remote}/u/carol", "{$remote}/inbox", 'carol-follow-foreign']
+);
 expect('foreign undo-by-id', 202, sign_post($inbox, [
     '@context' => 'https://www.w3.org/ns/activitystreams',
     'id'       => "{$actorU}#undos/foreign",
@@ -1497,8 +1674,11 @@ expect('foreign undo-by-id', 202, sign_post($inbox, [
     'actor'    => $actorU,
     'object'   => 'carol-follow-foreign',
 ], $key, $keyId));
-check('foreign following preserved', 1,
-    count(db($db_path, 'SELECT * FROM Following WHERE follow_id = ?', ['carol-follow-foreign'])));
+check(
+    'foreign following preserved',
+    1,
+    count(db($db_path, 'SELECT * FROM Following WHERE follow_id = ?', ['carol-follow-foreign']))
+);
 db($db_path, 'DELETE FROM Following WHERE follow_id = ?', ['carol-follow-foreign']);
 
 section('Account moves');
@@ -1552,10 +1732,16 @@ $sec_log  = $root_dir . '/sys/logs/security.log';
 @unlink($sec_log);
 
 file_put_contents($rlog . '.fail', '1');
-db($db_path, "INSERT OR REPLACE INTO Follower (actor_uri, inbox, data) VALUES (?, ?, '{}')",
-    ["{$actorU}#dead", "{$remote}/inbox"]);
-db($db_path, "INSERT INTO Delivery (inbox, payload, attempts, next_try) VALUES (?, ?, 9, datetime('now', '-1 minute'))",
-    ["{$remote}/inbox", json_encode(['type' => 'Create', 'actor' => "{$actorU}#dead"])]);
+db(
+    $db_path,
+    "INSERT OR REPLACE INTO Follower (actor_uri, inbox, data) VALUES (?, ?, '{}')",
+    ["{$actorU}#dead", "{$remote}/inbox"]
+);
+db(
+    $db_path,
+    "INSERT INTO Delivery (inbox, payload, attempts, next_try) VALUES (?, ?, 9, datetime('now', '-1 minute'))",
+    ["{$remote}/inbox", json_encode(['type' => 'Create', 'actor' => "{$actorU}#dead"])]
+);
 
 $out  = [];
 $code = 0;
@@ -1577,47 +1763,82 @@ expect('interaction garbage uri', 400, http('GET', "{$interact}?uri=hello"));
 
 // Unauthenticated arrivals go to the panel login and come back after it.
 $ijar = '';
-$r = expect('interaction login redirect', 302,
-    http('GET', "{$interact}?uri=" . urlencode('@bob@' . $hostport), null, [], $ijar));
+$r = expect(
+    'interaction login redirect',
+    302,
+    http('GET', "{$interact}?uri=" . urlencode('@bob@' . $hostport), null, [], $ijar)
+);
 check('interaction redirects to panel', true, str_contains(implode(',', $r[1]['location'] ?? []), '/sufi/'));
 
 $r = expect('interaction login form', 200, http('GET', "{$instance}/sufi/", null, [], $ijar));
 $icsrf = form_token($r[2]);
-$r = expect('interaction login', 302,
-    post("{$instance}/sufi/", ['password' => 'testpass', 'csrf_token' => $icsrf], $ijar));
+$r = expect(
+    'interaction login',
+    302,
+    post("{$instance}/sufi/", ['password' => 'testpass', 'csrf_token' => $icsrf], $ijar)
+);
 check('login returns to interaction', true, str_contains(implode(',', $r[1]['location'] ?? []), '/authorize_interaction?uri='));
 
 // Authenticated arrivals get a confirm page naming the target.
-$r = expect('interaction confirm by handle', 200,
-    http('GET', "{$interact}?uri=" . urlencode('@bob@' . $hostport), null, [], $ijar));
+$r = expect(
+    'interaction confirm by handle',
+    200,
+    http('GET', "{$interact}?uri=" . urlencode('@bob@' . $hostport), null, [], $ijar)
+);
 check('confirm shows handle', true, str_contains($r[2], '@bob@' . $hostport));
-check('confirm has follow form', true,
-    str_contains($r[2], 'name="csrf_token"') && str_contains($r[2], 'name="handle"'));
+check(
+    'confirm has follow form',
+    true,
+    str_contains($r[2], 'name="csrf_token"') && str_contains($r[2], 'name="handle"')
+);
 $icsrf = form_token($r[2]);
 
-$r = expect('interaction confirm by url', 200,
-    http('GET', "{$interact}?uri=" . urlencode("{$remote}/u/carol"), null, [], $ijar));
+$r = expect(
+    'interaction confirm by url',
+    200,
+    http('GET', "{$interact}?uri=" . urlencode("{$remote}/u/carol"), null, [], $ijar)
+);
 check('confirm resolves url to handle', true, str_contains($r[2], '@carol@' . $hostport));
 
-expect('interaction unresolvable url', 400,
-    http('GET', "{$interact}?uri=" . urlencode("{$remote}/u/nobody"), null, [], $ijar));
+expect(
+    'interaction unresolvable url',
+    400,
+    http('GET', "{$interact}?uri=" . urlencode("{$remote}/u/nobody"), null, [], $ijar)
+);
 
 // The follow itself requires the session token and a well-formed handle.
-$r = http('POST', $interact, http_build_query(['handle' => '@bob@' . $hostport]),
-    ['Content-Type: application/x-www-form-urlencoded'], $ijar);
+$r = http(
+    'POST',
+    $interact,
+    http_build_query(['handle' => '@bob@' . $hostport]),
+    ['Content-Type: application/x-www-form-urlencoded'],
+    $ijar
+);
 check('interaction post without csrf refused', 403, $r[0]);
-expect('interaction malformed handle', 400,
-    post($interact, ['csrf_token' => $icsrf, 'handle' => 'not-a-handle'], $ijar));
+expect(
+    'interaction malformed handle',
+    400,
+    post($interact, ['csrf_token' => $icsrf, 'handle' => 'not-a-handle'], $ijar)
+);
 
 $log_before   = (string) file_get_contents($rlog);
 $follow_count = count(db($db_path, 'SELECT * FROM Following WHERE actor_uri = ?', ["{$remote}/u/bob"]));
-$r = expect('interaction follow', 302,
-    post($interact, ['csrf_token' => $icsrf, 'handle' => '@bob@' . $hostport], $ijar));
+$r = expect(
+    'interaction follow',
+    302,
+    post($interact, ['csrf_token' => $icsrf, 'handle' => '@bob@' . $hostport], $ijar)
+);
 check('follow lands on people tab', true, str_contains(implode(',', $r[1]['location'] ?? []), 'tab=people'));
-check('follow delivered to remote', true,
-    str_contains(substr((string) file_get_contents($rlog), strlen($log_before)), '"type":"Follow"'));
-check('follow recorded', $follow_count + 1,
-    count(db($db_path, 'SELECT * FROM Following WHERE actor_uri = ?', ["{$remote}/u/bob"])));
+check(
+    'follow delivered to remote',
+    true,
+    str_contains(substr((string) file_get_contents($rlog), strlen($log_before)), '"type":"Follow"')
+);
+check(
+    'follow recorded',
+    $follow_count + 1,
+    count(db($db_path, 'SELECT * FROM Following WHERE actor_uri = ?', ["{$remote}/u/bob"]))
+);
 
 // ── subdirectory deployment ───────────────────────────────────────────────────
 
@@ -1654,8 +1875,11 @@ check('prefixed post stored', 1, count(db($pdb_path, 'SELECT * FROM Post')));
 // loaded and the activity must be rejected.
 $prefix_root = dirname(dirname($pdb_path));
 expect('private actor rejected', 401, sign_post("{$prefix}/sufi/ap/inbox", $follow, $key, $keyId));
-check('blocked fetch logged', true,
-    str_contains((string) @file_get_contents($prefix_root . '/sys/logs/security.log'), 'Fetch.Blocked'));
+check(
+    'blocked fetch logged',
+    true,
+    str_contains((string) @file_get_contents($prefix_root . '/sys/logs/security.log'), 'Fetch.Blocked')
+);
 
 // Rotating sys/private.pem must update the served public key by itself.
 $new_res = openssl_pkey_new(['private_key_bits' => 2048]);
@@ -1670,8 +1894,11 @@ check('actor not duplicated', 1, count(db($pdb_path, 'SELECT * FROM Actor')));
 section('Follower collection pagination');
 
 for ($i = 1; $i <= 3; $i++) {
-    db($db_path, "INSERT OR REPLACE INTO Follower (actor_uri, inbox, data) VALUES (?, ?, '{}')",
-        ["https://paginated.example/u/{$i}", 'https://paginated.example/inbox']);
+    db(
+        $db_path,
+        "INSERT OR REPLACE INTO Follower (actor_uri, inbox, data) VALUES (?, ?, '{}')",
+        ["https://paginated.example/u/{$i}", 'https://paginated.example/inbox']
+    );
 }
 
 $r = expect('followers collection', 200, http('GET', "{$instance}/ap/followers"));
@@ -1688,7 +1915,10 @@ $seen       = [];
 while ($url !== null && $pages < 20) {
     $page = json_body(expect('followers page ' . ($pages + 1), 200, http('GET', $url)));
     check('followers page type', 'OrderedCollectionPage', $page['type'] ?? null);
-    foreach ($page['orderedItems'] ?? [] as $uri) { $seen[$uri] = true; $item_count++; }
+    foreach ($page['orderedItems'] ?? [] as $uri) {
+        $seen[$uri] = true;
+        $item_count++;
+    }
     $url = $page['next'] ?? null;
     $pages++;
 }
@@ -1704,13 +1934,18 @@ $schema = db($db_path, 'PRAGMA user_version');
 check('schema version', 6, (int) ($schema[0]['user_version'] ?? 0));
 $columns = array_column(db($db_path, 'PRAGMA table_info(InboxItem)'), 'name');
 check('inbox read column exists', true, in_array('is_read', $columns, true));
-check('inbox scope columns exist', true,
-    in_array('scope', $columns, true) && in_array('parent_uri', $columns, true));
+check(
+    'inbox scope columns exist',
+    true,
+    in_array('scope', $columns, true) && in_array('parent_uri', $columns, true)
+);
 
 // Reclassification puts a directed activity back in the inbox even if it was
 // stored before the split (or under older rules).
 $reclass_uri = "{$remote}/notes/reclass-1";
-db($db_path, "INSERT INTO InboxItem (type, actor_uri, object_uri, data, scope, parent_uri)
+db(
+    $db_path,
+    "INSERT INTO InboxItem (type, actor_uri, object_uri, data, scope, parent_uri)
         VALUES ('Create', ?, ?, ?, 'timeline', '')",
     [$actorU, $reclass_uri, json_encode([
         'type'   => 'Create',
@@ -1721,7 +1956,8 @@ db($db_path, "INSERT INTO InboxItem (type, actor_uri, object_uri, data, scope, p
             'content' => '<p>directed after all</p>',
             'tag'     => [['type' => 'Mention', 'href' => "{$instance}/ap/actor", 'name' => '@alice']],
         ],
-    ])]);
+    ])]
+);
 exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root_dir . '/scripts/ops/reclassify.php') . ' 2>&1', $out, $code);
 check('reclassify exits cleanly', 0, $code);
 $reclass = db($db_path, 'SELECT scope FROM InboxItem WHERE object_uri = ?', [$reclass_uri]);
@@ -1741,16 +1977,27 @@ $stranger_data  = fn(string $id, string $content, string $parent = '') => json_e
         'inReplyTo' => $parent,
     ]),
 ]));
-db($db_path, "INSERT INTO InboxItem (type, actor_uri, object_uri, data, scope, parent_uri)
+db(
+    $db_path,
+    "INSERT INTO InboxItem (type, actor_uri, object_uri, data, scope, parent_uri)
         VALUES ('Create', 'https://stranger.example/u/x', ?, ?, 'inbox', '')",
-    [$pending_parent, $stranger_data($pending_parent, 'pending parent')]);
-db($db_path, "INSERT INTO InboxItem (type, actor_uri, object_uri, data, scope, parent_uri)
+    [$pending_parent, $stranger_data($pending_parent, 'pending parent')]
+);
+db(
+    $db_path,
+    "INSERT INTO InboxItem (type, actor_uri, object_uri, data, scope, parent_uri)
         VALUES ('Create', 'https://stranger.example/u/x', ?, ?, 'inbox', '')",
-    [$pending_child, $stranger_data($pending_child, 'pending child', $pending_parent)]);
+    [$pending_child, $stranger_data($pending_child, 'pending child', $pending_parent)]
+);
 exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root_dir . '/scripts/ops/reclassify.php') . ' 2>&1', $out, $code);
 $pending = array_column(
-    db($db_path, 'SELECT scope FROM InboxItem WHERE object_uri IN (?, ?) ORDER BY id',
-        [$pending_parent, $pending_child]), 'scope');
+    db(
+        $db_path,
+        'SELECT scope FROM InboxItem WHERE object_uri IN (?, ?) ORDER BY id',
+        [$pending_parent, $pending_child]
+    ),
+    'scope'
+);
 check('reclassify demotes stranger thread to timeline', ['timeline', 'timeline'], $pending);
 
 $root_dir = dirname(dirname($db_path));
@@ -1783,8 +2030,13 @@ touch($orphan, time() - 2 * 86400);
 // An uploaded avatar is referenced only by Actor.icon, never by a post —
 // prune must not treat it as an orphan.
 [$body, $type] = multipart([], 'avatar.png', 'image/png', $png);
-$r = expect('prune-test avatar upload', 200, http('POST', "{$instance}/ap/upload", $body,
-    [$type, 'X-CSRF-Token: ' . $csrf], $jar));
+$r = expect('prune-test avatar upload', 200, http(
+    'POST',
+    "{$instance}/ap/upload",
+    $body,
+    [$type, 'X-CSRF-Token: ' . $csrf],
+    $jar
+));
 $avatar_media = json_body($r);
 $r = post("{$instance}/ap/profile", ['name' => 'Alice Updated', 'summary' => 'new bio', 'icon' => $avatar_media['url'], 'csrf_token' => $csrf], $jar);
 check('prune-test avatar saved to profile', 200, $r[0]);
@@ -1794,6 +2046,23 @@ touch($avatar_file, time() - 2 * 86400);
 exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root_dir . '/scripts/ops/prune.php') . ' 2>&1', $out, $code);
 check('orphaned upload removed', false, is_file($orphan));
 check('avatar survives prune', true, is_file($avatar_file));
+
+$thumb_base = str_repeat('c', 32) . '.png';
+$thumb_orig = $root_dir . '/sys/uploads/' . $thumb_base;
+$thumb_file = $root_dir . '/sys/uploads/' . str_repeat('c', 32) . '.thumb.png';
+file_put_contents($thumb_orig, $png);
+file_put_contents($thumb_file, $png);
+touch($thumb_orig, time() - 2 * 86400);
+touch($thumb_file, time() - 2 * 86400);
+db(
+    $db_path,
+    "INSERT INTO Post (guid, type, content, published, data) VALUES ('prune-thumb-test', 'Note', 'x', datetime('now'), ?)",
+    [json_encode(['attachment' => [['url' => $instance . '/ap/media/' . $thumb_base]]])]
+);
+exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root_dir . '/scripts/ops/prune.php') . ' 2>&1', $out, $code);
+check('referenced original survives prune', true, is_file($thumb_orig));
+check('thumbnail of live post survives prune', true, is_file($thumb_file));
+db($db_path, "DELETE FROM Post WHERE guid = 'prune-thumb-test'");
 
 $out  = [];
 $code = 0;
@@ -1827,12 +2096,37 @@ check('password API is throttled too', 401, $r[0]);
 section('Login rate limiting');
 
 for ($i = 0; $i < 5; $i++) {
-    http('POST', "{$instance}/sufi/", http_build_query(['password' => 'wrong-' . $i]),
-        ['Content-Type: application/x-www-form-urlencoded']);
+    http(
+        'POST',
+        "{$instance}/sufi/",
+        http_build_query(['password' => 'wrong-' . $i]),
+        ['Content-Type: application/x-www-form-urlencoded']
+    );
 }
-$r = http('POST', "{$instance}/sufi/", http_build_query(['password' => 'wrong-again']),
-    ['Content-Type: application/x-www-form-urlencoded']);
+$r = http(
+    'POST',
+    "{$instance}/sufi/",
+    http_build_query(['password' => 'wrong-again']),
+    ['Content-Type: application/x-www-form-urlencoded']
+);
 check('blocked after 5 failures', 429, $r[0]);
+
+section('Remote fetch size limit');
+
+$big_actor = "{$remote}/big-actor.json";
+$r = sign_post($inbox, [
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id'       => "{$actorU}#likes/oversized-key",
+    'type'     => 'Like',
+    'actor'    => $big_actor,
+    'object'   => "{$instance}/ap/actor",
+], $key, $big_actor . '#main-key');
+expect('oversized remote key document rejected cleanly', 401, $r);
+check(
+    'oversized fetch logged Fetch.TooLarge',
+    true,
+    str_contains((string) @file_get_contents($root_dir . '/sys/logs/security.log'), 'Fetch.TooLarge')
+);
 
 // ── summary ───────────────────────────────────────────────────────────────────
 

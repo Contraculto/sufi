@@ -1,7 +1,9 @@
 <?php
+
 namespace SUFI\Templates;
 
-function outbox($user_data) {
+function outbox($user_data)
+{
     global $base_url, $db_handler, $outbox_page_size;
 
     $limit = max(1, (int) ($outbox_page_size ?: 20));
@@ -26,7 +28,9 @@ function outbox($user_data) {
 
     $rows = \SUFI\System\Database\get_public_posts_page($db_handler, $limit + 1, $max);
     $more = count($rows) > $limit;
-    if ($more) { array_pop($rows); }
+    if ($more) {
+        array_pop($rows);
+    }
 
     $items = array_map(fn($p) => json_decode($p['data'], true), $rows);
 

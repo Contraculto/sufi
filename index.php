@@ -1,7 +1,8 @@
 <?php
+
 namespace SUFI;
 
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 
 const MEDIA_TYPES = [
     'jpg'  => 'image/jpeg',
@@ -10,7 +11,8 @@ const MEDIA_TYPES = [
     'webp' => 'image/webp',
 ];
 
-require __DIR__ . "/sys/config.php";
+require __DIR__ . "/sys/bootstrap.php";
+require __DIR__ . "/sys/request.php";
 require __DIR__ . "/sys/database.php";
 require __DIR__ . "/sys/delivery.php";
 require __DIR__ . "/templates/actor.php";
@@ -26,13 +28,15 @@ if (PHP_SAPI === 'cli-server') {
         $req_path = substr($req_path, strlen($bp));
     }
     $static   = realpath(__DIR__ . $req_path);
-    if ($static !== false && is_file($static)
+    if (
+        $static !== false && is_file($static)
         && str_starts_with($static, __DIR__ . DIRECTORY_SEPARATOR)
         && !str_starts_with($static, __DIR__ . DIRECTORY_SEPARATOR . 'sys' . DIRECTORY_SEPARATOR)
         && !str_contains($req_path, '/.')
         && !str_contains(substr($static, strlen(__DIR__)), '/.')
         && !preg_match('#^/(sys|scripts|tests|docs|deploy|templates)(/|$)#', $req_path)
-        && !str_ends_with($static, '.php')) {
+        && !str_ends_with($static, '.php')
+    ) {
         return false;
     }
 }
@@ -109,8 +113,9 @@ if ($base_path !== '' && ($request === $base_path || str_starts_with($request, $
     $request = substr($request, strlen($base_path)) ?: '/';
 }
 
-// Canonical panel URL, always with a trailing slash, e.g. https://host/sufi/
-$panel_url = $base_url . 'sufi/';
+// Canonical panel URL, always with a trailing slash, e.g. https://host/sufi/.
+// A panel on its own host is set with $panel_url in config.php.
+$panel_url = rtrim($panel_url ?? $base_url . 'sufi/', '/') . '/';
 
 // Normalize webfinger — the query string was already removed
 if (str_contains($request, "well-known/webfinger")) {
@@ -118,7 +123,6 @@ if (str_contains($request, "well-known/webfinger")) {
 }
 
 switch ($request) {
-
     case "/ap/actor":
         header("Content-Type: application/activity+json; charset=utf-8");
         echo Templates\actor($user_data);
@@ -142,11 +146,15 @@ switch ($request) {
         break;
 
     case "/ap/inbox/read":
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') { mark_inbox_endpoint(); }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            mark_inbox_endpoint();
+        }
         break;
 
     case "/ap/inbox/delete":
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') { delete_inbox_endpoint(); }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            delete_inbox_endpoint();
+        }
         break;
 
     case "/ap/timeline":
@@ -190,15 +198,21 @@ switch ($request) {
         break;
 
     case "/ap/profile":
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') { update_profile_endpoint(); }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            update_profile_endpoint();
+        }
         break;
 
     case "/ap/upload":
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') { upload_media(); }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            upload_media();
+        }
         break;
 
     case "/ap/action":
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') { action_users(); }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            action_users();
+        }
         break;
 
     case "/ap/post":
@@ -223,7 +237,11 @@ switch ($request) {
         die();
 
     case "/sufi/":
-        if (!$panel_enabled) { http_response_code(404); echo "Not found"; break; }
+        if (!$panel_enabled) {
+            http_response_code(404);
+            echo "Not found";
+            break;
+        }
 
         // Panel actions post back to this same URL, so no extra web-server
         // rewrite rules are needed for login or logout.
@@ -231,8 +249,15 @@ switch ($request) {
             $_SESSION = [];
             if (ini_get('session.use_cookies')) {
                 $params = session_get_cookie_params();
-                setcookie(session_name(), '', time() - 42000, $params['path'],
-                    $params['domain'], $params['secure'], $params['httponly']);
+                setcookie(
+                    session_name(),
+                    '',
+                    time() - 42000,
+                    $params['path'],
+                    $params['domain'],
+                    $params['secure'],
+                    $params['httponly']
+                );
             }
             session_destroy();
             header('Location: ' . $panel_url);
@@ -275,8 +300,10 @@ switch ($request) {
     default:
         if ($request === "/@{$username}" || $request === "/{$username}" || $request === "/") {
             require __DIR__ . "/templates/home.php";
-        } elseif (preg_match('#^/tags/([^/]{1,255})$#', $request, $m)
-            && preg_match('#^[\p{L}\p{N}_-]{1,64}$#u', rawurldecode($m[1]))) {
+        } elseif (
+            preg_match('#^/tags/([^/]{1,255})$#', $request, $m)
+            && preg_match('#^[\p{L}\p{N}_-]{1,64}$#u', rawurldecode($m[1]))
+        ) {
             tag_page(rawurldecode($m[1]));
         } elseif (preg_match('#^/ap/media/([a-f0-9]{32}(?:\.thumb)?\.(?:jpg|png|gif|webp))$#', $request, $m)) {
             serve_media($m[1]);
@@ -303,7 +330,8 @@ switch ($request) {
 // Inbox
 // ════════════════════════════════════════════════════════════════════════════════
 
-function inbox() {
+function inbox()
+{
     global $body, $db_handler, $base_url, $inbox_rate_limit;
 
     // The inbox is public: cap unauthenticated work per source address so a
@@ -323,8 +351,10 @@ function inbox() {
 
     // Blocked actors are dropped before signature verification: no network
     // fetch, no database write, nothing to exploit.
-    if (is_string($actor_uri) && $actor_uri !== ''
-        && System\Database\get_block($db_handler, $actor_uri)) {
+    if (
+        is_string($actor_uri) && $actor_uri !== ''
+        && System\Database\get_block($db_handler, $actor_uri)
+    ) {
         http_response_code(202);
         die();
     }
@@ -388,7 +418,8 @@ function inbox() {
                 $json = json_encode($object);
                 System\Database\refresh_follower($db_handler, $actor_uri, $inbox, $json);
                 System\Database\refresh_following($db_handler, $actor_uri, $inbox, $json);
-                System\Database\run($db_handler,
+                System\Database\run(
+                    $db_handler,
                     "UPDATE InboxItem SET actor_handle = ? WHERE actor_uri = ? AND actor_handle = ''",
                     [actor_handle($actor_uri, $object), $actor_uri]
                 );
@@ -403,8 +434,10 @@ function inbox() {
         $target = $body["target"] ?? null;
         $moved  = $body["object"] ?? null;
         $moved  = is_array($moved) ? ($moved["id"] ?? null) : $moved;
-        if (is_string($target) && $target !== '' && $target !== $actor_uri
-            && $moved === $actor_uri) {
+        if (
+            is_string($target) && $target !== '' && $target !== $actor_uri
+            && $moved === $actor_uri
+        ) {
             // Only a move of the signing actor itself may carry its follows.
             $doc   = getDataFromURl($target);
             $inbox = is_array($doc) ? ($doc["endpoints"]["sharedInbox"] ?? $doc["inbox"] ?? null) : null;
@@ -412,8 +445,14 @@ function inbox() {
             if (is_string($inbox) && preg_match('#^https?://#i', $inbox)) {
                 $following = System\Database\get_following_actor($db_handler, $actor_uri);
                 if ($following) {
-                    System\Database\add_following($db_handler, $target, $inbox, $doc,
-                        null, $following["state"] ?? "accepted");
+                    System\Database\add_following(
+                        $db_handler,
+                        $target,
+                        $inbox,
+                        $doc,
+                        null,
+                        $following["state"] ?? "accepted"
+                    );
                     System\Database\remove_following($db_handler, $actor_uri);
                 }
 
@@ -470,9 +509,14 @@ function inbox() {
         }
 
         System\Database\add_inbox_item(
-            $db_handler, $type, $actor_uri, $obj_uri, $body,
+            $db_handler,
+            $type,
+            $actor_uri,
+            $obj_uri,
+            $body,
             actor_handle($actor_uri, $GLOBALS['sufi_actor'] ?? []),
-            $scope, $parent_uri
+            $scope,
+            $parent_uri
         );
 
         // Replies that arrived before their parent are still ours when the
@@ -500,7 +544,11 @@ function inbox() {
         $follow_id = is_string($follow_id) ? $follow_id : null;
 
         System\Database\add_follower(
-            $db_handler, $actor_uri, $follower_inbox, $actor_data ?? [], $follow_id
+            $db_handler,
+            $actor_uri,
+            $follower_inbox,
+            $actor_data ?? [],
+            $follow_id
         );
 
         $guid    = uuid();
@@ -542,7 +590,8 @@ function inbox() {
  * first. Flat on purpose — a timeline entry carries its own text, unlike an
  * inbox group card that stands in for a thread.
  */
-function timeline_items() {
+function timeline_items()
+{
     global $db_handler, $base_url;
 
     if (!panel_auth()) {
@@ -556,7 +605,9 @@ function timeline_items() {
 
     $rows = System\Database\get_inbox_items($db_handler, $limit + 1, $before, false, 'timeline');
     $more = count($rows) > $limit;
-    if ($more) { array_pop($rows); }
+    if ($more) {
+        array_pop($rows);
+    }
 
     $entries = [];
     foreach ($rows as $row) {
@@ -576,7 +627,8 @@ function timeline_items() {
     ]);
 }
 
-function inbox_items() {
+function inbox_items()
+{
     global $db_handler, $base_url;
 
     if (!panel_auth()) {
@@ -590,10 +642,15 @@ function inbox_items() {
     $unread = System\Database\count_unread_inbox($db_handler);
 
     $rows = System\Database\get_inbox_items(
-        $db_handler, $limit + 1, $before, !empty($_GET['unread'])
+        $db_handler,
+        $limit + 1,
+        $before,
+        !empty($_GET['unread'])
     );
     $more = count($rows) > $limit;
-    if ($more) { array_pop($rows); }
+    if ($more) {
+        array_pop($rows);
+    }
 
     $items = [];
     foreach ($rows as $row) {
@@ -627,7 +684,8 @@ function inbox_items() {
  * that mentioned you, say) attaches to that item as `children` instead of
  * appearing on its own — the post card carries its thread.
  */
-function inbox_group_entries(array $items, string $base) {
+function inbox_group_entries(array $items, string $base)
+{
     global $db_handler;
 
     $local_prefix = $base . 'ap/post/';
@@ -648,15 +706,21 @@ function inbox_group_entries(array $items, string $base) {
     $item_index = [];
     foreach ($entries as $i => $entry) {
         $item = $entry['item'];
-        if (!in_array($item['kind'] ?? '', ['mention', 'post', 'reply'], true)) { continue; }
+        if (!in_array($item['kind'] ?? '', ['mention', 'post', 'reply'], true)) {
+            continue;
+        }
         $uri = (string) ($item['object_uri'] ?? '');
-        if ($uri !== '') { $item_index[$uri] ??= $i; }
+        if ($uri !== '') {
+            $item_index[$uri] ??= $i;
+        }
     }
 
     $make_group = function (string $uri, array $list) use ($db_handler, $local_prefix) {
         $list = array_slice(array_reverse($list), 0, 100);  // oldest first, capped
         $read = 1;
-        foreach ($list as $r) { $read &= (int) $r['is_read']; }
+        foreach ($list as $r) {
+            $read &= (int) $r['is_read'];
+        }
         return [
             'type'       => 'group',
             'parent_uri' => $uri,
@@ -676,19 +740,29 @@ function inbox_group_entries(array $items, string $base) {
     $built    = [];
     $building = [];
     $build = function (string $uri) use (&$build, $by_parent, &$nested, &$built, &$building, $make_group, $db_handler) {
-        if (isset($building[$uri])) { return null; }
-        if (isset($built[$uri]))    { return $built[$uri]; }
+        if (isset($building[$uri])) {
+            return null;
+        }
+        if (isset($built[$uri])) {
+            return $built[$uri];
+        }
         $building[$uri] = true;
         $group = $make_group($uri, $by_parent[$uri]);
         foreach ($group['replies'] as $i => $reply) {
             $child_uri = (string) ($reply['object_uri'] ?? '');
-            if ($child_uri === '' || $child_uri === $uri) { continue; }  // a reply can't parent its own group
+            if ($child_uri === '' || $child_uri === $uri) {
+                continue;
+            }  // a reply can't parent its own group
             if (isset($by_parent[$child_uri])) {
                 $child = $build($child_uri);
-                if ($child === null) { continue; }
+                if ($child === null) {
+                    continue;
+                }
             } else {
                 $children = inbox_child_replies($db_handler, $child_uri);
-                if (!$children) { continue; }
+                if (!$children) {
+                    continue;
+                }
                 $child = $make_group($child_uri, $children);  // shallow store fallback
             }
             $group['replies'][$i]['has_children'] = true;
@@ -700,9 +774,13 @@ function inbox_group_entries(array $items, string $base) {
     };
 
     foreach ($by_parent as $uri => $list) {
-        if (isset($nested[$uri])) { continue; }
+        if (isset($nested[$uri])) {
+            continue;
+        }
         $group = $build($uri);
-        if ($group === null) { continue; }
+        if ($group === null) {
+            continue;
+        }
         if (isset($item_index[$uri])) {
             $entries[$item_index[$uri]]['item']['has_children'] = true;
             $entries[$item_index[$uri]]['item']['children']     = $group;
@@ -724,7 +802,9 @@ function inbox_group_entries(array $items, string $base) {
         if ($entry['type'] === 'item') {
             $id = (int) $entry['item']['id'];
             $replies = $entry['item']['children']['replies'] ?? [];
-            if ($replies) { $id = max($id, (int) $replies[count($replies) - 1]['id']); }
+            if ($replies) {
+                $id = max($id, (int) $replies[count($replies) - 1]['id']);
+            }
             return $id;
         }
         $replies = $entry['replies'];
@@ -740,7 +820,8 @@ function inbox_group_entries(array $items, string $base) {
  * posts resolve from the database; anything remote (or deleted) is just
  * a link — no outbound fetch.
  */
-function inbox_parent_summary($db_handler, string $uri, string $local_prefix) {
+function inbox_parent_summary($db_handler, string $uri, string $local_prefix)
+{
     if (str_starts_with($uri, $local_prefix)) {
         $guid = substr($uri, strlen($local_prefix));
         $post = System\Database\get_post($db_handler, $guid);
@@ -770,7 +851,8 @@ function inbox_parent_summary($db_handler, string $uri, string $local_prefix) {
  * Shape a raw InboxItem row for the API: decoded data plus the derived
  * fields the panel renders.
  */
-function inbox_enrich_item(array $row) {
+function inbox_enrich_item(array $row)
+{
     $data = json_decode((string) $row['data'], true) ?: [];
     $row['data']     = $data;
     $row['actor_handle'] = ($row['actor_handle'] ?? '') !== ''
@@ -788,10 +870,13 @@ function inbox_enrich_item(array $row) {
  * thread continuation under its parent reply even when the continuation
  * fell on a page already consumed by cursor pagination.
  */
-function inbox_child_replies($db_handler, string $uri) {
+function inbox_child_replies($db_handler, string $uri)
+{
     $out = [];
     foreach (System\Database\get_inbox_items($db_handler, 100) as $row) {
-        if (($row['type'] ?? '') !== 'Create') { continue; }  // likes/boosts can't be replies
+        if (($row['type'] ?? '') !== 'Create') {
+            continue;
+        }  // likes/boosts can't be replies
         $data = json_decode((string) $row['data'], true) ?: [];
         if (inbox_reply_to($data) === $uri) {
             $out[] = inbox_enrich_item($row);
@@ -800,10 +885,15 @@ function inbox_child_replies($db_handler, string $uri) {
     return $out;
 }
 
-function mark_inbox_endpoint() {
+function mark_inbox_endpoint()
+{
     global $db_handler, $body;
 
-    if (!panel_auth()) { http_response_code(401); echo 'Unauthorized'; return; }
+    if (!panel_auth()) {
+        http_response_code(401);
+        echo 'Unauthorized';
+        return;
+    }
     require_csrf_if_session();
 
     $id = $_POST['id'] ?? ($body['id'] ?? 'all');
@@ -817,10 +907,15 @@ function mark_inbox_endpoint() {
     echo json_encode(['unread' => System\Database\count_unread_inbox($db_handler)]);
 }
 
-function delete_inbox_endpoint() {
+function delete_inbox_endpoint()
+{
     global $db_handler, $body;
 
-    if (!panel_auth()) { http_response_code(401); echo 'Unauthorized'; return; }
+    if (!panel_auth()) {
+        http_response_code(401);
+        echo 'Unauthorized';
+        return;
+    }
     require_csrf_if_session();
 
     $id = $_POST['id'] ?? ($body['id'] ?? null);
@@ -835,7 +930,8 @@ function delete_inbox_endpoint() {
     echo json_encode(['unread' => System\Database\count_unread_inbox($db_handler)]);
 }
 
-function tag_page($tag) {
+function tag_page($tag)
+{
     global $db_handler, $base_url, $username, $server;
 
     require_once __DIR__ . '/templates/_theme.php';
@@ -868,30 +964,35 @@ function tag_page($tag) {
 
   <main>
 
-  <?php if (!$posts): ?>
+    <?php if (!$posts) : ?>
     <div class="empty">Nobody has used this hashtag yet. You could be the first.</div>
-  <?php else: ?>
+    <?php else : ?>
   <div class="ledger">
-    <?php foreach ($posts as $post): $cwd = trim((string) ($post['summary'] ?? '')); ?>
+        <?php foreach ($posts as $post) :
+            $cwd = trim((string) ($post['summary'] ?? '')); ?>
     <article class="entry">
       <div class="entry-meta">
         <time datetime="<?= htmlspecialchars((string) $post['published']) ?>"><?= htmlspecialchars(Templates\theme_date((string) $post['published'], '—')) ?></time>
-        <?php if ($post['in_reply'] ?? null): ?><span class="kind">↳ reply</span><?php endif; ?>
-        <?php if ($cwd !== ''): ?><span class="kind">cw · <?= htmlspecialchars($cwd) ?></span><?php endif; ?>
+            <?php if ($post['in_reply'] ?? null) :
+                ?><span class="kind">↳ reply</span><?php
+            endif; ?>
+            <?php if ($cwd !== '') :
+                ?><span class="kind">cw · <?= htmlspecialchars($cwd) ?></span><?php
+            endif; ?>
       </div>
       <div class="entry-body">
-        <?php if ($cwd !== ''): ?>
+            <?php if ($cwd !== '') : ?>
         <details class="cw"><summary>reveal entry</summary>
-        <?php endif; ?>
-        <?= format_content((string) $post['content']) ?>
-        <?php if ($cwd !== ''): ?>
+            <?php endif; ?>
+            <?= format_content((string) $post['content']) ?>
+            <?php if ($cwd !== '') : ?>
         </details>
-        <?php endif; ?>
+            <?php endif; ?>
       </div>
     </article>
-    <?php endforeach; ?>
+        <?php endforeach; ?>
   </div>
-  <?php endif; ?>
+    <?php endif; ?>
 
   </main>
 
@@ -904,15 +1005,24 @@ function tag_page($tag) {
 </html><?php
 }
 
-function inbox_kind($type, array $data) {
+function inbox_kind($type, array $data)
+{
     global $base_url;
 
-    if ($type === 'Like')     { return 'like'; }
-    if ($type === 'Announce') { return 'boost'; }
-    if ($type !== 'Create')   { return 'other'; }
+    if ($type === 'Like') {
+        return 'like';
+    }
+    if ($type === 'Announce') {
+        return 'boost';
+    }
+    if ($type !== 'Create') {
+        return 'other';
+    }
 
     $object = $data['object'] ?? [];
-    if (!is_array($object)) { return 'other'; }
+    if (!is_array($object)) {
+        return 'other';
+    }
 
     if (is_string($object['inReplyTo'] ?? null) && $object['inReplyTo'] !== '') {
         return 'reply';
@@ -921,8 +1031,10 @@ function inbox_kind($type, array $data) {
     $tags = $object['tag'] ?? [];
     if (is_array($tags)) {
         foreach ($tags as $tag) {
-            if (is_array($tag) && ($tag['type'] ?? '') === 'Mention'
-                && ($tag['href'] ?? '') === "{$base_url}ap/actor") {
+            if (
+                is_array($tag) && ($tag['type'] ?? '') === 'Mention'
+                && ($tag['href'] ?? '') === "{$base_url}ap/actor"
+            ) {
                 return 'mention';
             }
         }
@@ -931,18 +1043,26 @@ function inbox_kind($type, array $data) {
     return 'post';
 }
 
-function inbox_reply_to(array $data) {
+function inbox_reply_to(array $data)
+{
     $object = $data['object'] ?? null;
-    if (!is_array($object)) { return null; }
+    if (!is_array($object)) {
+        return null;
+    }
     $in_reply_to = $object['inReplyTo'] ?? null;
-    if (is_array($in_reply_to)) { $in_reply_to = $in_reply_to['id'] ?? null; }
+    if (is_array($in_reply_to)) {
+        $in_reply_to = $in_reply_to['id'] ?? null;
+    }
     return is_string($in_reply_to) && $in_reply_to !== '' ? $in_reply_to : null;
 }
 
-function inbox_preview(array $data) {
+function inbox_preview(array $data)
+{
     $object = $data['object'] ?? null;
     $html   = is_array($object) ? ($object['content'] ?? '') : '';
-    if (!is_string($html) || $html === '') { return ''; }
+    if (!is_string($html) || $html === '') {
+        return '';
+    }
 
     $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     return mb_substr(trim(preg_replace('/\s+/', ' ', $text) ?? ''), 0, 300);
@@ -952,12 +1072,17 @@ function inbox_preview(array $data) {
  * Content-warning text for a sensitive remote object, or '' when there is
  * nothing to hide. Local posts use the stored summary column instead.
  */
-function inbox_cw(array $data) {
+function inbox_cw(array $data)
+{
     $object = $data['object'] ?? null;
-    if (!is_array($object) || empty($object['sensitive'])) { return ''; }
+    if (!is_array($object) || empty($object['sensitive'])) {
+        return '';
+    }
 
     $summary = $object['summary'] ?? '';
-    if (!is_string($summary) || $summary === '') { return ''; }
+    if (!is_string($summary) || $summary === '') {
+        return '';
+    }
 
     $text = html_entity_decode(strip_tags($summary), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     return mb_substr(trim(preg_replace('/\s+/', ' ', $text) ?? ''), 0, 200);
@@ -966,7 +1091,8 @@ function inbox_cw(array $data) {
 /**
  * Panel view of followers/following: readable handles instead of raw actor URIs.
  */
-function people() {
+function people()
+{
     global $db_handler;
 
     if (!panel_auth()) {
@@ -983,14 +1109,17 @@ function people() {
     ]);
 }
 
-function people_list(array $rows) {
+function people_list(array $rows)
+{
     $people = [];
 
     foreach ($rows as $row) {
         $data = json_decode($row['data'] ?? '{}', true) ?: [];
 
         $url = $data['url'] ?? ($data['id'] ?? $row['actor_uri']);
-        if (!is_string($url)) { $url = $row['actor_uri']; }
+        if (!is_string($url)) {
+            $url = $row['actor_uri'];
+        }
 
         $people[] = [
             'uri'    => $row['actor_uri'],
@@ -1008,7 +1137,8 @@ function people_list(array $rows) {
 // Posts
 // ════════════════════════════════════════════════════════════════════════════════
 
-function create_post_endpoint() {
+function create_post_endpoint()
+{
     global $body, $max_post_chars;
 
     if (!panel_auth()) {
@@ -1061,8 +1191,13 @@ function create_post_endpoint() {
     echo json_encode($activity);
 }
 
-function create_post($content, $in_reply_to = null, array $attachments = [],
-    $visibility = 'public', $spoiler = '') {
+function create_post(
+    $content,
+    $in_reply_to = null,
+    array $attachments = [],
+    $visibility = 'public',
+    $spoiler = ''
+) {
     global $base_url, $db_handler;
 
     $guid      = uuid();
@@ -1081,13 +1216,19 @@ function create_post($content, $in_reply_to = null, array $attachments = [],
         "to"           => $audience['to'],
         "cc"           => $audience['cc'],
     ];
-    if ($in_reply_to) { $note["inReplyTo"] = $in_reply_to; }
-    if ($tags['tags']) { $note["tag"] = $tags['tags']; }
+    if ($in_reply_to) {
+        $note["inReplyTo"] = $in_reply_to;
+    }
+    if ($tags['tags']) {
+        $note["tag"] = $tags['tags'];
+    }
     if ($spoiler !== '') {
         $note['summary']   = format_content($spoiler);
         $note['sensitive'] = true;
     }
-    if ($attachments) { $note['attachment'] = $attachments; }
+    if ($attachments) {
+        $note['attachment'] = $attachments;
+    }
 
     $activity = [
         "@context"  => "https://www.w3.org/ns/activitystreams",
@@ -1101,8 +1242,15 @@ function create_post($content, $in_reply_to = null, array $attachments = [],
     ];
 
     System\Database\add_post(
-        $db_handler, $guid, 'Note', $content, $published, $in_reply_to, $activity,
-        $visibility, $spoiler
+        $db_handler,
+        $guid,
+        'Note',
+        $content,
+        $published,
+        $in_reply_to,
+        $activity,
+        $visibility,
+        $spoiler
     );
     sendToFollowers($activity);
 
@@ -1110,7 +1258,8 @@ function create_post($content, $in_reply_to = null, array $attachments = [],
 }
 
 /** to/cc for a visibility level. Matches Mastodon's conventions. */
-function post_audience($visibility) {
+function post_audience($visibility)
+{
     global $base_url;
 
     $public    = 'https://www.w3.org/ns/activitystreams#Public';
@@ -1123,7 +1272,8 @@ function post_audience($visibility) {
     };
 }
 
-function show_post($guid) {
+function show_post($guid)
+{
     global $db_handler;
 
     $post = System\Database\get_post($db_handler, $guid);
@@ -1146,7 +1296,8 @@ function show_post($guid) {
     echo json_encode($data);
 }
 
-function list_posts() {
+function list_posts()
+{
     global $db_handler;
 
     if (!panel_auth()) {
@@ -1156,20 +1307,29 @@ function list_posts() {
     }
 
     $posts = System\Database\get_posts($db_handler);
-    foreach ($posts as &$p) { $p['data'] = json_decode($p['data'], true); }
+    foreach ($posts as &$p) {
+        $p['data'] = json_decode($p['data'], true);
+    }
     header('Content-Type: application/json');
     echo json_encode($posts);
 }
 
-function delete_post_endpoint($guid) {
+function delete_post_endpoint($guid)
+{
     global $base_url, $db_handler;
 
-    if (!panel_auth()) { http_response_code(401); echo "Unauthorized"; return; }
+    if (!panel_auth()) {
+        http_response_code(401);
+        echo "Unauthorized";
+        return;
+    }
     require_csrf_if_session();
 
     $post = System\Database\get_post($db_handler, $guid);
     if (!$post) {
-        http_response_code(404); echo "Not found"; return;
+        http_response_code(404);
+        echo "Not found";
+        return;
     }
 
     $audience = post_audience((string) ($post['visibility'] ?? 'public'));
@@ -1196,14 +1356,23 @@ function delete_post_endpoint($guid) {
     echo "Deleted";
 }
 
-function update_post_endpoint($guid) {
+function update_post_endpoint($guid)
+{
     global $body, $base_url, $db_handler, $max_post_chars;
 
-    if (!panel_auth()) { http_response_code(401); echo "Unauthorized"; return; }
+    if (!panel_auth()) {
+        http_response_code(401);
+        echo "Unauthorized";
+        return;
+    }
     require_csrf_if_session();
 
     $content = trim((string) ($_POST['content'] ?? ($body['content'] ?? '')));
-    if ($content === '') { http_response_code(400); echo "Missing content"; return; }
+    if ($content === '') {
+        http_response_code(400);
+        echo "Missing content";
+        return;
+    }
     if (mb_strlen($content) > $max_post_chars) {
         http_response_code(400);
         echo "Post is longer than {$max_post_chars} characters";
@@ -1211,7 +1380,11 @@ function update_post_endpoint($guid) {
     }
 
     $post = System\Database\get_post($db_handler, $guid);
-    if (!$post) { http_response_code(404); echo "Not found"; return; }
+    if (!$post) {
+        http_response_code(404);
+        echo "Not found";
+        return;
+    }
 
     $visibility = (string) ($_POST['visibility'] ?? ($body['visibility'] ?? ($post['visibility'] ?? 'public')));
     $spoiler    = trim((string) ($_POST['spoiler_text'] ?? ($body['spoiler_text'] ?? ($post['summary'] ?? ''))));
@@ -1247,9 +1420,15 @@ function update_post_endpoint($guid) {
         "to"           => $audience['to'],
         "cc"           => $audience['cc'],
     ];
-    if (!empty($previous['inReplyTo'])) { $note['inReplyTo'] = $previous['inReplyTo']; }
-    if ($tags['tags']) { $note['tag'] = $tags['tags']; }
-    if (is_array($media)) { $note['attachment'] = $media; }
+    if (!empty($previous['inReplyTo'])) {
+        $note['inReplyTo'] = $previous['inReplyTo'];
+    }
+    if ($tags['tags']) {
+        $note['tag'] = $tags['tags'];
+    }
+    if (is_array($media)) {
+        $note['attachment'] = $media;
+    }
     if ($spoiler !== '') {
         $note['summary']   = format_content($spoiler);
         $note['sensitive'] = true;
@@ -1276,7 +1455,8 @@ function update_post_endpoint($guid) {
 // ════════════════════════════════════════════════════════════════════════════════
 
 // Send a signed Follow to a resolved actor and record it as pending.
-function deliver_follow(string $profileUrl, string $profileInbox, array $profileData): void {
+function deliver_follow(string $profileUrl, string $profileInbox, array $profileData): void
+{
     global $base_url, $db_handler;
 
     $message = [
@@ -1291,7 +1471,8 @@ function deliver_follow(string $profileUrl, string $profileInbox, array $profile
     System\Database\add_following($db_handler, $profileUrl, $profileInbox, $profileData, $message['id'], 'pending');
 }
 
-function action_users() {
+function action_users()
+{
     global $base_url, $db_handler;
 
     if (!panel_auth()) {
@@ -1399,7 +1580,8 @@ function action_users() {
 // Remote follow redirect (subscribe template)
 // ════════════════════════════════════════════════════════════════════════════════
 
-function remote_follow() {
+function remote_follow()
+{
     global $base_url;
 
     $uri = $_GET['uri'] ?? null;
@@ -1414,8 +1596,10 @@ function remote_follow() {
 
     // The host becomes a redirect target: keep it to a bare hostname or IP
     // (with an optional port), never a path, query or protocol-relative URL.
-    if (count($parts) === 2 && $parts[0] !== ''
-        && preg_match('/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/', $host)) {
+    if (
+        count($parts) === 2 && $parts[0] !== ''
+        && preg_match('/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/', $host)
+    ) {
         $actor_url = rawurlencode("{$base_url}ap/actor");
         header("Location: https://{$host}/authorize_interaction?uri={$actor_url}");
         die();
@@ -1435,12 +1619,17 @@ function remote_follow() {
  * the guarded fetcher — only when $fetch_remote is true, i.e. once the
  * visitor is authenticated). Returns [ok, handle, error].
  */
-function interact_handle(string $uri, bool $fetch_remote = true) {
+function interact_handle(string $uri, bool $fetch_remote = true)
+{
     $uri = trim($uri);
-    if (str_starts_with($uri, 'acct:')) { $uri = substr($uri, 5); }
+    if (str_starts_with($uri, 'acct:')) {
+        $uri = substr($uri, 5);
+    }
 
     if (preg_match('#^https?://#i', $uri)) {
-        if (!$fetch_remote) { return [true, $uri, null]; }
+        if (!$fetch_remote) {
+            return [true, $uri, null];
+        }
         $doc  = getDataFromURl($uri);
         $name = is_array($doc) ? ($doc['preferredUsername'] ?? null) : null;
         $host = parse_url($uri, PHP_URL_HOST);
@@ -1458,10 +1647,14 @@ function interact_handle(string $uri, bool $fetch_remote = true) {
     return [false, null, 'Invalid uri.'];
 }
 
-function authorize_interaction() {
+function authorize_interaction()
+{
     global $username, $server, $panel_url;
 
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') { interact_follow(); return; }
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        interact_follow();
+        return;
+    }
 
     $uri = $_GET['uri'] ?? null;
     if (!is_string($uri) || trim($uri) === '') {
@@ -1472,7 +1665,10 @@ function authorize_interaction() {
     // Format check before auth: reject garbage without making the visitor
     // log in, and never fetch remote URLs for anonymous requests.
     [$ok, , $error] = interact_handle($uri, false);
-    if (!$ok) { interact_error(400, $error); return; }
+    if (!$ok) {
+        interact_error(400, $error);
+        return;
+    }
 
     if (!panel_auth()) {
         $_SESSION['interact_return'] = $_SERVER['REQUEST_URI'];
@@ -1482,7 +1678,10 @@ function authorize_interaction() {
     unset($_SESSION['interact_return']);
 
     [$ok, $handle, $error] = interact_handle($uri);
-    if (!$ok) { interact_error(400, $error); return; }
+    if (!$ok) {
+        interact_error(400, $error);
+        return;
+    }
 
     require_once __DIR__ . '/templates/_theme.php';
     header('Content-Type: text/html; charset=utf-8');
@@ -1524,7 +1723,8 @@ function authorize_interaction() {
 </html><?php
 }
 
-function interact_follow() {
+function interact_follow()
+{
     global $panel_url;
 
     if (!panel_auth()) {
@@ -1534,8 +1734,10 @@ function interact_follow() {
     }
 
     $token = $_POST['csrf_token'] ?? '';
-    if (!is_string($token) || $token === ''
-        || !hash_equals((string) ($_SESSION['csrf_token'] ?? ''), $token)) {
+    if (
+        !is_string($token) || $token === ''
+        || !hash_equals((string) ($_SESSION['csrf_token'] ?? ''), $token)
+    ) {
         http_response_code(403);
         echo 'Bad token';
         return;
@@ -1561,7 +1763,8 @@ function interact_follow() {
     die();
 }
 
-function interact_error(int $status, string $message) {
+function interact_error(int $status, string $message)
+{
     global $panel_url;
 
     require_once __DIR__ . '/templates/_theme.php';
@@ -1592,7 +1795,8 @@ function interact_error(int $status, string $message) {
 // Undo helper
 // ════════════════════════════════════════════════════════════════════════════════
 
-function undo($message) {
+function undo($message)
+{
     global $db_handler;
 
     $object      = $message["object"] ?? null;
@@ -1602,7 +1806,9 @@ function undo($message) {
     // embedded object's actor field: otherwise one actor could undo another's
     // Follow or Like by quoting its id.
     $actor = $message["actor"] ?? null;
-    if (!is_string($actor) || $actor === '') { return; }
+    if (!is_string($actor) || $actor === '') {
+        return;
+    }
 
     // Servers may send the Follow/Block activity id instead of the object.
     if (is_string($object) && $object !== '') {
@@ -1632,7 +1838,8 @@ function undo($message) {
 // HTTP Signature verification
 // ════════════════════════════════════════════════════════════════════════════════
 
-function verifyHTTPSignature() {
+function verifyHTTPSignature()
+{
     global $input, $body, $signature_max_skew;
 
     $type      = urlencode($body["type"] ?? "unknown");
@@ -1725,13 +1932,18 @@ function verifyHTTPSignature() {
     }
 
     return verify_with_key(
-        rtrim($signed), $parts["signature"], $parts["keyId"], $actor_uri,
-        strtolower($parts["algorithm"] ?? "rsa-sha256"), $fail
+        rtrim($signed),
+        $parts["signature"],
+        $parts["keyId"],
+        $actor_uri,
+        strtolower($parts["algorithm"] ?? "rsa-sha256"),
+        $fail
     );
 }
 
 /** RFC 9421: Signature-Input + Signature: label=:base64: */
-function verify_rfc9421($headers, $actor_uri, $max_skew, callable $fail) {
+function verify_rfc9421($headers, $actor_uri, $max_skew, callable $fail)
+{
     global $input;
 
     $input_hdr = trim((string) $headers["signature-input"]);
@@ -1758,14 +1970,18 @@ function verify_rfc9421($headers, $actor_uri, $max_skew, callable $fail) {
     // Require the signature to cover the request target and the body digest;
     // otherwise a valid signature can be replayed against another endpoint or
     // with different content.
-    if (!in_array("@method", $components, true)
+    if (
+        !in_array("@method", $components, true)
         || (!in_array("@path", $components, true) && !in_array("@target-uri", $components, true))
         || (!in_array("host", $components, true) && !in_array("@authority", $components, true)
-            && !in_array("@target-uri", $components, true))) {
+            && !in_array("@target-uri", $components, true))
+    ) {
         return $fail("UnsignedTarget", $input_hdr);
     }
-    if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST"
-        && !in_array("content-digest", $components, true)) {
+    if (
+        ($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST"
+        && !in_array("content-digest", $components, true)
+    ) {
         return $fail("NoContentDigest", $input_hdr);
     }
 
@@ -1833,7 +2049,8 @@ function verify_rfc9421($headers, $actor_uri, $max_skew, callable $fail) {
 }
 
 /** Shared key lookup and openssl verification for both signature schemes. */
-function verify_with_key($signed, $signature_b64, $key_id, $actor_uri, $algorithm, callable $fail) {
+function verify_with_key($signed, $signature_b64, $key_id, $actor_uri, $algorithm, callable $fail)
+{
     $key_data   = getDataFromURl(strtok($key_id, '#'));
     $public_key = $key_data["publicKey"]["publicKeyPem"] ?? null;
     if (!$public_key) {
@@ -1870,7 +2087,8 @@ function verify_with_key($signed, $signature_b64, $key_id, $actor_uri, $algorith
 // NodeInfo
 // ════════════════════════════════════════════════════════════════════════════════
 
-function nodeinfo_discovery() {
+function nodeinfo_discovery()
+{
     global $base_url;
 
     header('Content-Type: application/jrd+json; charset=utf-8');
@@ -1880,7 +2098,8 @@ function nodeinfo_discovery() {
     ]]]);
 }
 
-function nodeinfo() {
+function nodeinfo()
+{
     global $db_handler, $user_data;
 
     header('Content-Type: application/json; charset=utf-8');
@@ -1902,7 +2121,8 @@ function nodeinfo() {
 // Media
 // ════════════════════════════════════════════════════════════════════════════════
 
-function serve_media($name) {
+function serve_media($name)
+{
     $path = __DIR__ . '/sys/uploads/' . $name;
     $ext  = strtolower(pathinfo($name, PATHINFO_EXTENSION));
 
@@ -1923,7 +2143,8 @@ function serve_media($name) {
  * of /fonts/ depends on the deployment layout: in domain-root coexistence the
  * app dir is only exposed at /sufi/, while /ap/* is always routed here.
  */
-function serve_font($name) {
+function serve_font($name)
+{
     $path = __DIR__ . '/fonts/' . $name;
 
     if (!is_file($path)) {
@@ -1932,16 +2153,24 @@ function serve_font($name) {
         return;
     }
 
+    // Public asset: the panel can live on its own host (see $panel_url) and
+    // still load the instance's self-hosted fonts.
+    header('Access-Control-Allow-Origin: *');
     header('Content-Type: font/woff2');
     header('Content-Length: ' . filesize($path));
     header('Cache-Control: public, max-age=31536000, immutable');
     readfile($path);
 }
 
-function upload_media() {
+function upload_media()
+{
     global $base_url, $max_upload_bytes, $max_image_pixels, $max_image_dimension, $thumb_max_dimension;
 
-    if (!panel_auth()) { http_response_code(401); echo 'Unauthorized'; return; }
+    if (!panel_auth()) {
+        http_response_code(401);
+        echo 'Unauthorized';
+        return;
+    }
     require_csrf_if_session();
 
     $file = $_FILES['file'] ?? null;
@@ -1978,7 +2207,9 @@ function upload_media() {
     }
 
     $dir = __DIR__ . '/sys/uploads';
-    if (!is_dir($dir)) { @mkdir($dir, 0750, true); }
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0750, true);
+    }
 
     $name = bin2hex(random_bytes(16)) . '.' . $ext;
     if (!move_uploaded_file($file['tmp_name'], "{$dir}/{$name}")) {
@@ -1997,8 +2228,10 @@ function upload_media() {
 
     $base      = pathinfo($name, PATHINFO_FILENAME);
     $thumb_url = null;
-    if (function_exists('imagecreatetruecolor')
-        && make_thumbnail("{$dir}/{$name}", "{$dir}/{$base}.thumb.{$ext}", $ext, $thumb_max_dimension)) {
+    if (
+        function_exists('imagecreatetruecolor')
+        && make_thumbnail("{$dir}/{$name}", "{$dir}/{$base}.thumb.{$ext}", $ext, $thumb_max_dimension)
+    ) {
         $thumb_url = "{$base_url}ap/media/{$base}.thumb.{$ext}";
     }
 
@@ -2015,7 +2248,8 @@ function upload_media() {
  * Attachments for a new post: `attachments` as a JSON list of {url, description},
  * or the legacy single `attachment` + `attachment_description`. Null = invalid.
  */
-function requested_attachments(): ?array {
+function requested_attachments(): ?array
+{
     global $body;
 
     $raw  = $_POST['attachments'] ?? ($body['attachments'] ?? null);
@@ -2023,12 +2257,16 @@ function requested_attachments(): ?array {
 
     if (is_string($raw) && $raw !== '') {
         $decoded = json_decode($raw, true);
-        if (!is_array($decoded)) { return null; }
+        if (!is_array($decoded)) {
+            return null;
+        }
 
         foreach ($decoded as $item) {
             $url   = is_array($item) ? ($item['url'] ?? null) : (is_string($item) ? $item : null);
             $media = attachment_from_url($url);
-            if (!$media) { return null; }
+            if (!$media) {
+                return null;
+            }
 
             $description = is_array($item) ? ($item['description'] ?? '') : '';
             if (is_string($description) && trim($description) !== '') {
@@ -2042,8 +2280,12 @@ function requested_attachments(): ?array {
 
         if ($url !== '') {
             $media = attachment_from_url($url);
-            if (!$media) { return null; }
-            if ($description !== '') { $media['name'] = mb_substr($description, 0, 1500); }
+            if (!$media) {
+                return null;
+            }
+            if ($description !== '') {
+                $media['name'] = mb_substr($description, 0, 1500);
+            }
             $list[] = $media;
         }
     }
@@ -2055,8 +2297,11 @@ function requested_attachments(): ?array {
  * Downscale an image in place so its longest side is at most $max pixels.
  * Skipped for GIF (would drop animation) and when GD is not installed.
  */
-function resize_image($path, $ext, $max) {
-    if ($ext === 'gif' || !function_exists('imagecreatetruecolor')) { return; }
+function resize_image($path, $ext, $max)
+{
+    if ($ext === 'gif' || !function_exists('imagecreatetruecolor')) {
+        return;
+    }
 
     $source = match ($ext) {
         'jpg'  => @imagecreatefromjpeg($path),
@@ -2064,7 +2309,9 @@ function resize_image($path, $ext, $max) {
         'webp' => @imagecreatefromwebp($path),
         default => null,
     };
-    if (!$source) { return; }
+    if (!$source) {
+        return;
+    }
 
     $width  = imagesx($source);
     $height = imagesy($source);
@@ -2091,15 +2338,22 @@ function resize_image($path, $ext, $max) {
 }
 
 /** Rotate JPEGs according to their EXIF orientation (no-op without exif/GD). */
-function fix_orientation($path, $ext) {
-    if ($ext !== 'jpg' || !function_exists('exif_read_data')) { return; }
+function fix_orientation($path, $ext)
+{
+    if ($ext !== 'jpg' || !function_exists('exif_read_data')) {
+        return;
+    }
 
     $exif = @exif_read_data($path);
     $orientation = (int) ($exif['Orientation'] ?? 1);
-    if ($orientation < 2 || $orientation > 8) { return; }
+    if ($orientation < 2 || $orientation > 8) {
+        return;
+    }
 
     $image = @imagecreatefromjpeg($path);
-    if (!$image) { return; }
+    if (!$image) {
+        return;
+    }
 
     $rotated = match ($orientation) {
         3 => imagerotate($image, 180, 0),
@@ -2110,14 +2364,19 @@ function fix_orientation($path, $ext) {
 
     if ($rotated) {
         imagejpeg($rotated, $path, 92);
-        if ($rotated !== $image) { imagedestroy($rotated); }
+        if ($rotated !== $image) {
+            imagedestroy($rotated);
+        }
     }
     imagedestroy($image);
 }
 
 /** Write a small preview next to the original. Returns false when unnecessary. */
-function make_thumbnail($path, $thumb_path, $ext, $max) {
-    if ($max <= 0) { return false; }
+function make_thumbnail($path, $thumb_path, $ext, $max)
+{
+    if ($max <= 0) {
+        return false;
+    }
 
     $source = match ($ext) {
         'jpg'  => @imagecreatefromjpeg($path),
@@ -2126,12 +2385,17 @@ function make_thumbnail($path, $thumb_path, $ext, $max) {
         'webp' => @imagecreatefromwebp($path),
         default => null,
     };
-    if (!$source) { return false; }
+    if (!$source) {
+        return false;
+    }
 
     $width  = imagesx($source);
     $height = imagesy($source);
     $scale  = min(1, $max / max($width, $height));
-    if ($scale >= 1) { imagedestroy($source); return false; }
+    if ($scale >= 1) {
+        imagedestroy($source);
+        return false;
+    }
 
     $new_w  = max(1, (int) round($width * $scale));
     $new_h  = max(1, (int) round($height * $scale));
@@ -2157,7 +2421,8 @@ function make_thumbnail($path, $thumb_path, $ext, $max) {
 }
 
 /** Local upload filenames referenced by a stored activity. */
-function local_media_files(array $data): array {
+function local_media_files(array $data): array
+{
     $note  = $data['object'] ?? $data;
     $files = [];
 
@@ -2172,15 +2437,22 @@ function local_media_files(array $data): array {
 }
 
 /** Resolve a local /ap/media/ URL into an ActivityStreams attachment, or null. */
-function attachment_from_url($url) {
+function attachment_from_url($url)
+{
     global $base_url;
 
     $prefix = "{$base_url}ap/media/";
-    if (!is_string($url) || !str_starts_with($url, $prefix)) { return null; }
+    if (!is_string($url) || !str_starts_with($url, $prefix)) {
+        return null;
+    }
 
     $name = substr($url, strlen($prefix));
-    if (!preg_match('#^[a-f0-9]{32}\.(?:jpg|png|gif|webp)$#', $name)) { return null; }
-    if (!is_file(__DIR__ . '/sys/uploads/' . $name)) { return null; }
+    if (!preg_match('#^[a-f0-9]{32}\.(?:jpg|png|gif|webp)$#', $name)) {
+        return null;
+    }
+    if (!is_file(__DIR__ . '/sys/uploads/' . $name)) {
+        return null;
+    }
 
     return [
         'type'      => 'Document',
@@ -2193,10 +2465,15 @@ function attachment_from_url($url) {
 // Profile
 // ════════════════════════════════════════════════════════════════════════════════
 
-function update_profile_endpoint() {
+function update_profile_endpoint()
+{
     global $db_handler, $base_url;
 
-    if (!panel_auth()) { http_response_code(401); echo 'Unauthorized'; return; }
+    if (!panel_auth()) {
+        http_response_code(401);
+        echo 'Unauthorized';
+        return;
+    }
     require_csrf_if_session();
 
     $name    = trim((string) ($_POST['name'] ?? ''));
@@ -2250,7 +2527,8 @@ function update_profile_endpoint() {
  * Request headers as a lower-case-friendly associative array. Works on Apache
  * (getallheaders) and on PHP-FPM/Nginx by normalising $_SERVER entries.
  */
-function get_request_headers(): array {
+function get_request_headers(): array
+{
     if (function_exists('getallheaders')) {
         return getallheaders();
     }
@@ -2266,21 +2544,27 @@ function get_request_headers(): array {
 }
 
 /** Password supplied by a script/API client, from POST form data or a JSON body. */
-function request_password(): ?string {
+function request_password(): ?string
+{
     global $body;
     return $_POST['password'] ?? ($body['password'] ?? null);
 }
 
 /** Accepts a bcrypt/argon hash from config, or the legacy plain string. */
-function password_matches($given) {
+function password_matches($given)
+{
     global $password;
 
-    if (!is_string($given)) { return false; }
+    if (!is_string($given)) {
+        return false;
+    }
 
     $stored = (string) $password;
 
     // An empty configured password would otherwise authenticate every request.
-    if ($stored === '') { return false; }
+    if ($stored === '') {
+        return false;
+    }
 
     if (preg_match('/^\$(2[aby]|argon2(id|i))\$/', $stored)) {
         return password_verify($given, $stored);
@@ -2289,7 +2573,8 @@ function password_matches($given) {
     return hash_equals($stored, $given);
 }
 
-function security_headers() {
+function security_headers()
+{
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: no-referrer');
@@ -2304,7 +2589,8 @@ function security_headers() {
  * Turn plain text from the composer into the HTML that ActivityStreams expects:
  * escaped, URLs linked, paragraphs and line breaks preserved.
  */
-function format_content($text, array $mentions = []) {
+function format_content($text, array $mentions = [])
+{
     global $base_url;
 
     $html = htmlspecialchars(trim((string) $text), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
@@ -2316,22 +2602,30 @@ function format_content($text, array $mentions = []) {
             . $url . '</a>' . $suffix;
     }, $html);
 
-    $html = preg_replace_callback('/(?<![\w@])@([\w.-]+)@([\w-]+(?:\.[\w-]+)+(?::\d+)?)/u',
+    $html = preg_replace_callback(
+        '/(?<![\w@])@([\w.-]+)@([\w-]+(?:\.[\w-]+)+(?::\d+)?)/u',
         function ($m) use ($mentions) {
             $handle = '@' . $m[1] . '@' . $m[2];
             $href   = $mentions[$handle] ?? null;
-            if (is_string($href) && !preg_match('#^https?://#i', $href)) { $href = null; }
+            if (is_string($href) && !preg_match('#^https?://#i', $href)) {
+                $href = null;
+            }
             return $href
                 ? '<a href="' . htmlspecialchars($href, ENT_QUOTES) . '" class="mention">' . $handle . '</a>'
                 : $handle;
-        }, $html);
+        },
+        $html
+    );
 
-    $html = preg_replace_callback('/(?<![\w&#])#([\p{L}\p{N}_]{1,64})/u',
+    $html = preg_replace_callback(
+        '/(?<![\w&#])#([\p{L}\p{N}_]{1,64})/u',
         function ($m) use ($base_url) {
             $slug = mb_strtolower($m[1]);
             return '<a href="' . htmlspecialchars("{$base_url}tags/" . rawurlencode($slug), ENT_QUOTES)
                 . '" class="hashtag" rel="tag">#' . $m[1] . '</a>';
-        }, $html);
+        },
+        $html
+    );
 
     $paragraphs = preg_split('/\n{2,}/', $html) ?: [$html];
     $paragraphs = array_map(
@@ -2346,7 +2640,8 @@ function format_content($text, array $mentions = []) {
  * Collect mentions and hashtags for a post: resolves handles to actor URLs and
  * builds the ActivityStreams tag list. Unresolvable mentions stay as text.
  */
-function post_tags($text) {
+function post_tags($text)
+{
     global $base_url, $server;
 
     $mentions = [];
@@ -2355,7 +2650,9 @@ function post_tags($text) {
     if (preg_match_all('/(?<![\w@])@([\w.-]+)@([\w-]+(?:\.[\w-]+)+(?::\d+)?)/u', $text, $m, PREG_SET_ORDER)) {
         foreach ($m as $match) {
             $handle = '@' . $match[1] . '@' . $match[2];
-            if (isset($mentions[$handle])) { continue; }
+            if (isset($mentions[$handle])) {
+                continue;
+            }
 
             $href = null;
             if (strcasecmp($match[2], $server) === 0) {
@@ -2386,7 +2683,8 @@ function post_tags($text) {
     return ['mentions' => $mentions, 'tags' => array_values($tags)];
 }
 
-function panel_auth() {
+function panel_auth()
+{
     global $login_max_attempts, $login_window;
 
     if (!empty($_SESSION['auth'])) {
@@ -2397,7 +2695,9 @@ function panel_auth() {
     // guesses count against the same per-IP budget as the login form, so the
     // API cannot be used to brute-force around the panel rate limit.
     $given = request_password();
-    if ($given === null) { return false; }
+    if ($given === null) {
+        return false;
+    }
 
     $key = 'auth:' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
     if (rate_limit_count($key, $login_window) >= $login_max_attempts) {
@@ -2418,23 +2718,28 @@ function panel_auth() {
  * valid CSRF token. Password-authenticated API clients are not subject to
  * CSRF because they prove possession of the secret directly.
  */
-function require_csrf_if_session() {
+function require_csrf_if_session()
+{
     global $body;
     if (empty($_SESSION['auth'])) {
         return;
     }
     $token = $_POST['csrf_token'] ?? ($body['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
-    if (!is_string($token) || empty($_SESSION['csrf_token'])
-        || !hash_equals($_SESSION['csrf_token'], $token)) {
+    if (
+        !is_string($token) || empty($_SESSION['csrf_token'])
+        || !hash_equals($_SESSION['csrf_token'], $token)
+    ) {
         http_response_code(403);
         echo "Invalid CSRF token";
         exit;
     }
 }
 
-function uuid($message = null) {
+function uuid($message = null)
+{
     if (is_null($message)) {
-        return sprintf("%08x-%04x-%04x-%04x-%012x",
+        return sprintf(
+            "%08x-%04x-%04x-%04x-%012x",
             time(),
             mt_rand(0, 0xffff),
             mt_rand(0, 0xffff),
@@ -2446,7 +2751,8 @@ function uuid($message = null) {
     return sprintf("%08x", time()) . "-" . hash("sha256", $id);
 }
 
-function meta() {
+function meta()
+{
     global $server;
     header('Content-Type: application/xrd+xml');
     echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";

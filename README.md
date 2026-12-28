@@ -2,7 +2,7 @@
 
 A minimal, no-framework PHP ActivityPub server for one user. Drop it on any shared PHP host alongside an existing website. No Composer, no build step, no database server.
 
-Current version: **1.0.1**. See [CHANGELOG.md](CHANGELOG.md) for what changed.
+Current version: **1.1.0**. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ---
 
@@ -54,7 +54,7 @@ Outgoing activities (posts, Accepts, Blocks, Undos) are written to a `Delivery`
 table and sent *after* the response is flushed, so a slow follower never delays
 your request. Failures are retried with backoff (1m, 5m, 15m, 1h, then every 6h)
 by `scripts/ops/deliver.php`, which should run every minute from cron — the
-deploy script installs that entry. After 10 failed attempts the activity is
+deploy's post-deploy step installs that entry. After 10 failed attempts the activity is
 dropped and written to `sys/logs/security.log`.
 
 ### File structure
@@ -62,25 +62,29 @@ dropped and written to `sys/logs/security.log`.
 ```
 index.php          router + all ActivityPub logic (one file)
 sys/
-  config.php       your instance config — edit this
+  config.example.php  the instance values, as a template (tracked)
+  config.php          your instance config (created from the example, never committed)
+  bootstrap.php    derived values and defaults; ships with the code
+  request.php      request body parsing for the HTTP entry point
   database.php     SQLite CRUD helpers + delivery/block tables
   delivery.php     signed requests, fetch guards, delivery queue
   sufi.sql         schema (auto-applied on first connection)
   sufi.sqlite      the database (created automatically)
   private.pem      RSA private key  ← keep secret, never commit
-  public.pem       RSA public key
+  public.pem       RSA public key (optional export for reference; SUFI only reads private.pem)
   logs/            security.log (rotated at 1MB)
   cache/           short-lived cache of remote actor documents
   uploads/         uploaded images, served through /ap/media/
   backups/         daily database backups
 scripts/
-  test.sh          full test suite (builds throwaway instances)
-  deploy.sh        production deploy (tests, upload, smoke checks)
+  test.sh          full gate (lint, PHPStan, PHPCS, suite)
+  manifest.sh      shipped-file manifest + syntax check, offline
+  deploy.sh        standalone rsync-over-SSH deploy (no devkit needed)
   ops/deliver.php  delivery worker, run from cron every minute
   ops/health.php   health check, run from cron every 15 minutes
   ops/backup.sh    daily SQLite backup (keeps the last 14)
   ops/restore.sh   restore a backup (verified, --yes required)
-  ops/prune.php    drops inbox items older than $inbox_retention_days
+  ops/prune.php    prunes old inbox items and dedupe keys, removes orphaned uploads
   ops/backfill.php fills actor handles on old inbox rows
   ops/reclassify.php  recompute inbox/timeline scope for stored items
 templates/
@@ -99,7 +103,9 @@ fonts/             self-hosted woff2 files (Anton, Space Mono)
 deploy/
   apache-coexist.htaccess   rules to add to an existing site's .htaccess
   apache-vhost.conf         full VirtualHost example
-  nginx.conf                Nginx server block example
+  nginx.conf                Nginx coexistence server block example
+  nginx-standalone.conf     Nginx server block for SUFI at the domain root
+  nginx-sufi-subdomain.conf     panel-on-its-own-host Nginx config
 ```
 
 ### Database tables
@@ -121,18 +127,21 @@ deploy/
 
 ### 1. Prerequisites
 
-- PHP 8.1+ with `pdo_sqlite` and `openssl` extensions
+- PHP 8.1+ with `pdo_sqlite` and `mbstring` extensions (`openssl` is built into PHP on Debian/Ubuntu; `gd` is optional for image resizing and thumbnails)
 - Apache with `mod_rewrite` enabled, or Nginx with PHP-FPM
 - HTTPS (required by ActivityPub — other servers will reject unsigned HTTP requests)
 
 Check extensions:
 ```bash
-php -m | grep -E 'pdo_sqlite|openssl'
+php -m | grep -E 'pdo_sqlite|mbstring|openssl'
 ```
 
 Install on Debian/Ubuntu if missing:
 ```bash
-sudo apt install php8.4-sqlite3 php8.4-openssl
+# Replace 8.4 with your PHP version (8.1 to 8.5 are supported).
+# openssl is bundled in PHP core on Debian/Ubuntu (php-common); there is no php-openssl package.
+# Optional: php8.4-gd for image downscaling and panel thumbnails.
+sudo apt install php8.4-cli php8.4-fpm php8.4-sqlite3 php8.4-mbstring
 ```
 
 ### 2. Place the files
@@ -168,6 +177,14 @@ The private key must stay on your server. Never commit it to version control.
 
 ### 4. Configure `sys/config.php`
 
+```bash
+cp sys/config.example.php sys/config.php
+```
+
+`sys/config.php` is gitignored and never deployed: the server keeps its own.
+Everything that does not vary per instance lives in `sys/bootstrap.php`, which
+does ship, so a fix there reaches the server on the next deploy.
+
 ```php
 $server    = 'example.com';      // your domain, no https://
 $username  = 'alice';            // your fediverse handle
@@ -183,7 +200,13 @@ $base_path = '';
 setup the files live in `/var/www/html/sufi/` but the activity URLs are still
 `https://example.com/ap/actor`, so `$base_path` stays empty.
 
-Settings with safe defaults that rarely need touching:
+To put only the web panel on its own subdomain, set
+`$panel_url = 'https://sufi.example.com/';` in `sys/config.php` (and see
+`deploy/nginx-sufi-subdomain.conf`). Actor and federation URLs stay on
+`$base_url`. Fonts are served with CORS headers for cross-origin panels.
+
+Settings with safe defaults that rarely need touching (defaults live in
+`sys/bootstrap.php`; set any of them in `config.php` to override):
 
 ```php
 $allow_private_fetch = false;  // keep false: only https + public IPs are fetched
@@ -200,9 +223,10 @@ $login_max_attempts   = 5;      // per 15 minutes, per IP
 $inbox_rate_limit     = 120;    // inbox requests per minute, per IP (0 = off)
 $signature_max_skew   = 300;    // max signature age / clock skew, seconds
 $max_activity_bytes   = 1048576; // reject oversized inbox payloads
+$max_fetch_bytes     = 2097152; // max remote actor/key JSON body (bytes)
 ```
 
-The deploy script installs four cron jobs on the server:
+`scripts/deploy.sh` installs these four cron jobs in `/etc/cron.d/sufi` (skip with `INSTALL_CRON=0`, or add them manually):
 
 ```
 */15 * * * *  health check (failures recorded in security.log)
@@ -231,6 +255,7 @@ with the config, so changing your handle or rotating your key needs no SQL.
 
 Test it without a browser:
 ```bash
+php -S 127.0.0.1:8080 index.php &
 curl -s http://127.0.0.1:8080/ap/actor | python3 -m json.tool
 ```
 
@@ -268,9 +293,22 @@ See `deploy/apache-vhost.conf` for a full example.
 
 #### Nginx
 
-See `deploy/nginx.conf` for a complete server block.
+- **Option A (alongside an existing site):** use `deploy/nginx.conf` for a complete
+  server block. Route the ActivityPub/discovery regex to SUFI's `index.php` and
+  keep `location /` for your existing site.
+- **Option B (SUFI at the domain root):** use `deploy/nginx-standalone.conf`.
+  Its `root` points at the directory containing SUFI's `index.php` and sends
+  all non-file requests through SUFI's router.
 
-The key directive: route specific paths to SUFI's `index.php` while keeping the rest for your existing site.
+Both files block `sys`, `scripts`, `tests`, `docs`, `deploy` and `templates` at
+both the domain root and `/sufi/`, so `sys/private.pem` and `sys/sufi.sqlite`
+cannot be served by `try_files`. They also block dotfiles (`.git`, `.env`,
+`.htaccess`) while leaving `/.well-known/` alone, set `index index.php` and set
+`client_max_body_size 12m` (Nginx's default of `1m` rejects image uploads with
+413 before PHP sees them). Adjust `php8.4-fpm.sock` to your PHP version: run
+`ls /run/php/` on the server to see the actual socket name.
+
+The ActivityPub routing block used in Option A:
 
 ```nginx
 location ~ ^/(\.well-known/(webfinger|host-meta|nodeinfo)|ap(/|$)|tags(/|$)|@[^/]+/?$|authorize_interaction/?$) {
@@ -296,20 +334,44 @@ Then search for `@alice@example.com` in Mastodon or any other fediverse client. 
 
 ### 8. Updating an existing install
 
-`scripts/deploy.sh` runs the test suite, uploads the application files and
-checks the federation endpoints afterwards. It never touches `sys/` runtime
-files on the server.
+`scripts/deploy.sh` is a self-contained rsync-over-SSH script: it needs only
+`php`, `rsync` and `ssh` (plus `phpstan` and `phpcs` for its test step unless you
+pass `--quick`). It never uploads or deletes `sys/config.php`, `sys/*.pem`,
+`sys/sufi.sqlite*`, `sys/logs/`, `sys/cache/`, `sys/uploads/` or `sys/backups/`
+on the server: `sys/` is updated by explicit file list without `--delete`.
+
+Before uploading, existing code is backed up into a fresh `mktemp -d` directory
+on the server outside the webroot (`/tmp/sufi-backup-*`), so backups cannot be
+downloaded as `.bak` files or deleted by rsync. A concrete rollback command is
+printed at the end.
 
 ```bash
-./scripts/deploy.sh --check     # verify the shipped-file manifest + syntax, offline
-./scripts/deploy.sh --dry-run   # preview, including files it would delete
-./scripts/deploy.sh             # tests + upload + health + federation checks
-./scripts/deploy.sh --quick     # skip tests (hotfix)
+./scripts/manifest.sh            # offline manifest + PHP syntax check
+export DEPLOY_HOST=example.com DEPLOY_USER=root REMOTE_DIR=/var/www/html/sufi
+export SUFI_BASE_URL=https://example.com   # public URL of your instance
+./scripts/deploy.sh --dry-run    # rsync preview only: no uploads, no live HTTP calls
+./scripts/deploy.sh              # tests + backup + upload + lint + health checks
+./scripts/deploy.sh --quick      # skip local tests (emergency hotfix)
 ```
 
-It defaults to `contraculto.com:/var/www/contraculto/sufi`; override with
-`CONTRACULTO_DEPLOY_HOST` and `SUFI_REMOTE_DIR`. On the server the panel lives
-at `/sufi/`, while the activity URLs stay at the domain root.
+Environment settings:
+
+- `DEPLOY_HOST` (required unless `--check`): server hostname.
+- `DEPLOY_USER` (default `root`): SSH user that can write `REMOTE_DIR` and `/etc/cron.d/sufi`.
+- `REMOTE_DIR` (default `/var/www/html/sufi`): remote directory containing Sufi's `index.php`.
+- `WWW_USER` (default `www-data`): PHP-FPM user used for the health check and cron jobs.
+- `SUFI_BASE_URL` (default `https://$DEPLOY_HOST`): public base URL used for HTTP smoke checks. Set `SKIP_HTTP_SMOKE=1` to run only the server-side health check.
+- `INSTALL_CRON` (default `1`): set `0` to manage `/etc/cron.d/sufi` yourself.
+
+`REMOTE_DIR` must contain a working `sys/config.php` before deploying: on a
+brand-new server run `cp sys/config.example.php sys/config.php` there and edit
+it first. If you deploy by copying files by hand instead of using the script,
+upload the files listed in `scripts/manifest.sh` (`SYS_FILES` and `OPS_FILES`
+plus `index.php`, `.htaccess`, `templates/`, `fonts/`) and leave `sys/config.php`
+and `sys/private.pem` alone on the server.
+
+Schema changes (including schema version 6 `InboxSeen` from 1.0.1) run
+automatically on the first request after an upgrade.
 
 After upgrading past schema v5 (the inbox/timeline split), classify the rows you
 already have once:
@@ -322,6 +384,9 @@ php scripts/ops/reclassify.php             # apply
 It is safe to re-run and never deletes history.
 
 ---
+
+On the author's instance the panel lives at `/sufi/` while the activity URLs
+stay at the domain root.
 
 ## API
 
@@ -390,8 +455,9 @@ password=your-secret&user=@bob@mastodon.social&action=Follow
 
 Blocking is real: the actor is stored in the `Block` table, removed from your
 followers/following, and anything they send afterwards is discarded before
-signature verification (no fetch, no write). `user` may be a handle or an actor
-URI — the panel uses URIs so it never has to re-run webfinger.
+signature verification (no fetch, no write). For `Follow`, `user` must be a
+handle (`@bob@domain`); `Unfollow`, `Block` and `Unblock` also accept an actor
+URI, which is what the panel sends.
 
 ```bash
 curl -X POST https://example.com/ap/action \
@@ -635,19 +701,37 @@ needed.
 
 ### Scripting example (cookie jar)
 
+Session-authenticated requests need both the session cookie and a CSRF token.
+Logging in rotates the CSRF token, so read it again after login (the panel page
+exposes it as `const CSRF_TOKEN = "..."`). Send it in the `X-CSRF-Token` header
+or as a `csrf_token` field.
+
 ```bash
-# Log in and save the session cookie
-curl -c sufi.cookies -b sufi.cookies \
-  -d "password=your-secret" \
-  https://example.com/sufi/
+BASE="https://example.com"
+JAR="$(mktemp)"
+HTML="$(mktemp)"
 
-# Create a post using the session
-curl -c sufi.cookies -b sufi.cookies \
-  -d "content=Hello from a script" \
-  https://example.com/ap/post
+# 1. Get the login form and extract its CSRF token
+curl -s -c "$JAR" -b "$JAR" "$BASE/sufi/" > "$HTML"
+CSRF=$(sed -n 's/.*name="csrf_token" value="\([^"]*\)".*/\1/p' "$HTML" | head -n 1)
+
+# 2. Log in (POSTs back to /sufi/ and rotates the CSRF token)
+curl -fsS -o /dev/null -c "$JAR" -b "$JAR" \
+  --data-urlencode "password=your-secret" \
+  --data-urlencode "csrf_token=$CSRF" \
+  "$BASE/sufi/"
+
+# 3. Read the rotated CSRF token from the logged-in panel
+curl -s -c "$JAR" -b "$JAR" "$BASE/sufi/" > "$HTML"
+CSRF=$(sed -n 's/.*CSRF_TOKEN = "\([^"]*\)".*/\1/p' "$HTML" | head -n 1)
+
+# 4. Create a post using the session cookie + CSRF header
+curl -fsS -b "$JAR" -H "X-CSRF-Token: $CSRF" \
+  --data-urlencode "content=Hello from a script" \
+  "$BASE/ap/post"
+
+rm -f "$JAR" "$HTML"
 ```
-
----
 
 ## ActivityPub endpoints (for remote servers)
 
@@ -765,7 +849,7 @@ rm sys/sufi.sqlite
 
 ## Updating your public key
 
-Replace `sys/private.pem` with the new key and leave `sys/public.pem` next to it.
+Replace `sys/private.pem` with the new key. SUFI reads only `private.pem`; `sys/public.pem` is just an exported copy you can keep for reference and is never read.
 The Actor row picks the new public key up on the next request; no SQL needed.
 Followers get it the next time their server fetches your actor profile.
 
@@ -813,11 +897,19 @@ sudo systemctl start php8.4-fpm
 
 ## Testing
 
-The whole suite runs locally with nothing but PHP and OpenSSL:
+The whole suite runs locally with PHP, OpenSSL, PHPStan and PHPCS on `PATH`:
 
 ```bash
 ./scripts/test.sh
 ```
+
+The gate lints every source PHP file (`php -l`), runs PHPStan level 0 over `sys`,
+`templates`, `scripts` and `index.php`, and runs PHPCS PSR-12 with `-n` over
+source and test PHP files (instance `sys/config.php` excluded; only long-line
+warnings remain). A missing PHPStan or PHPCS exits 2 with the install hint and
+`gate: unverified`. Install both with Composer if you do not have them:
+`composer global require phpstan/phpstan squizlabs/php_codesniffer` and add
+Composer's global `vendor/bin` directory to your `PATH`.
 
 It builds two throwaway instances in a temp directory (one at the domain root,
 one under `/sufi`), starts a fake remote server, exercises discovery, posting,

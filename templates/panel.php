@@ -7,9 +7,9 @@ header("Content-Security-Policy: default-src 'none'; img-src 'self' data: https:
 
 require_once __DIR__ . '/_theme.php';
 
-if (empty($_SESSION['auth'])):
+if (empty($_SESSION['auth'])) :
     \SUFI\Templates\theme_head('sufi — the door');
-?><body class="gate">
+    ?><body class="gate">
 <div class="gate-card" role="main">
   <div class="kicker">
     <span>sufi</span>
@@ -23,7 +23,7 @@ if (empty($_SESSION['auth'])):
       <span>password</span>
       <input type="password" name="password" autofocus autocomplete="current-password">
     </label>
-    <?php if (isset($_GET['error'])): ?>
+    <?php if (isset($_GET['error'])) : ?>
     <p class="err" role="alert">that is not the word. try again.</p>
     <?php endif; ?>
     <button class="btn primary" type="submit">knock</button>
@@ -33,8 +33,8 @@ if (empty($_SESSION['auth'])):
 </div>
 </body>
 </html>
-<?php
-return;
+    <?php
+    return;
 endif;
 
 $post_count      = \SUFI\System\Database\count_posts($db_handler);
@@ -65,7 +65,7 @@ $following_count = \SUFI\System\Database\count_following($db_handler);
 
   <main>
 
-  <?php if (($password ?? '') === 'change-this-to-a-long-random-string'): ?>
+  <?php if (($password ?? '') === 'change-this-to-a-long-random-string') : ?>
   <p class="note" role="alert" style="color: var(--danger); border: 1px dashed var(--danger); padding: .5rem .7rem;">
     This instance still uses the default password. Edit <code>sys/config.php</code> before exposing it.
   </p>

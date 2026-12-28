@@ -4,6 +4,56 @@ All notable changes to SUFI. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] — 2026-12-28
+
+### Added
+
+- `sys/config.php` now holds only instance values and is gitignored. Shared
+  defaults moved to `sys/bootstrap.php` and HTTP-only body parsing to
+  `sys/request.php`, so ops scripts run from cron or the CLI never block on
+  `php://input`, and changes to defaults reach servers through normal deploys.
+  `sys/config.example.php` is the template to copy on install.
+- Optional panel on its own subdomain via `$panel_url` in `sys/config.php`
+  (fonts served with `Access-Control-Allow-Origin: *` for cross-origin panels),
+  with a sample vhost in `deploy/nginx-sufi-subdomain.conf`.
+
+### Security
+
+- Remote actor and key JSON fetches now cap how many bytes are read into memory
+  (`$max_fetch_bytes`, default 2 MiB). Bodies above the limit are discarded,
+  negative-cached and logged as `Fetch.TooLarge`. Previously `fetch_json` read
+  the whole response with `file_get_contents`, so an unauthenticated inbox
+  sender pointing `keyId` or `actor` at its own HTTPS host could stream huge
+  bodies into PHP workers before signature verification.
+- `deploy/nginx.conf` blocks `sys`, `scripts`, `tests`, `docs`, `deploy` and
+  `templates` both at the domain root and under `/sufi/`, and blocks dotfiles
+  (except `/.well-known`). Previously only `/sufi/` paths were denied, so a
+  domain-root install adapted from that file could serve `sys/private.pem`
+  and `sys/sufi.sqlite` through `try_files`.
+- New `deploy/nginx-standalone.conf` for domain-root (Option B) installs. Both
+  Nginx configs now set `index index.php` and `client_max_body_size 12m`.
+
+### Fixed
+
+- `scripts/deploy.sh` is now a standalone rsync-over-SSH script (no devkit
+  checkout needed). It requires `DEPLOY_HOST` explicitly, stores remote code
+  backups outside the webroot in a temp directory instead of `*.bak-$STAMP`
+  files inside the site root (which rsync `--delete` used to delete), updates
+  `sys/` by explicit file list without `--delete` so runtime files are never
+  removed, and keeps `--dry-run` free of uploads and live HTTP calls.
+- `scripts/test.sh` now runs PHPStan and PHPCS as well as lint, manifest and
+  the suite, and CI installs PHPStan and PHPCS via Composer and lists `mbstring`
+  explicitly in the PHP extensions matrix.
+
+- `prune.php` no longer deletes the `.thumb.*` files of live posts after 24
+  hours. Posts reference original filenames only, so thumbnails looked
+  unreferenced when scanned on their own. Thumbnails of removed uploads are
+  still deleted together with their original.
+- README prerequisites now list `mbstring` and drop the nonexistent Debian
+  package `php8.4-openssl`. Fixed the cookie-jar scripting example to include
+  and rotate CSRF tokens, corrected `/ap/action` handle vs URI rules for
+  `Follow`, and clarified that SUFI never reads `sys/public.pem`.
+
 ## [1.0.1] — 2026-12-28
 
 ### Security

@@ -84,9 +84,9 @@ header('Content-Type: text/html; charset=utf-8');
 
   <main>
 
-  <?php if ($summary !== ''): ?>
+  <?php if ($summary !== '') : ?>
   <p class="lede"><?= nl2br(htmlspecialchars($summary)) ?></p>
-  <?php else: ?>
+  <?php else : ?>
   <p class="lede">A quiet corner of the fediverse. One person writes here; anyone is welcome to read.</p>
   <?php endif; ?>
 
@@ -99,45 +99,53 @@ header('Content-Type: text/html; charset=utf-8');
 
   <section>
     <div class="eyebrow">recent entries</div>
-    <?php if (!$recent): ?>
+    <?php if (!$recent) : ?>
       <div class="empty">Nothing published yet. The notebook is open and waiting.</div>
-    <?php else: ?>
+    <?php else : ?>
     <div class="ledger">
-      <?php foreach ($recent as $post):
-          $data = json_decode((string) $post['data'], true) ?: [];
-          $note = $data['object'] ?? $data;
-          $atts = is_array($note['attachment'] ?? null) ? $note['attachment'] : [];
-          $atts = is_array($atts) && isset($atts['url']) ? [$atts] : $atts;
-          $cwd  = trim((string) ($post['summary'] ?? ''));
-      ?>
+        <?php foreach ($recent as $post) :
+            $data = json_decode((string) $post['data'], true) ?: [];
+            $note = $data['object'] ?? $data;
+            $atts = is_array($note['attachment'] ?? null) ? $note['attachment'] : [];
+            $atts = is_array($atts) && isset($atts['url']) ? [$atts] : $atts;
+            $cwd  = trim((string) ($post['summary'] ?? ''));
+            ?>
       <article class="entry">
         <div class="entry-meta">
           <time datetime="<?= htmlspecialchars((string) $post['published']) ?>"><?= htmlspecialchars(\SUFI\Templates\theme_date((string) $post['published'], '—')) ?></time>
-          <?php if ($post['in_reply'] ?? null): ?><span class="kind">↳ reply</span><?php endif; ?>
-          <?php if ($cwd !== ''): ?><span class="kind">cw · <?= htmlspecialchars($cwd) ?></span><?php endif; ?>
+            <?php if ($post['in_reply'] ?? null) :
+                ?><span class="kind">↳ reply</span><?php
+            endif; ?>
+            <?php if ($cwd !== '') :
+                ?><span class="kind">cw · <?= htmlspecialchars($cwd) ?></span><?php
+            endif; ?>
         </div>
         <div class="entry-body">
-          <?php if ($cwd !== ''): ?>
+            <?php if ($cwd !== '') : ?>
           <details class="cw">
             <summary>reveal entry</summary>
-          <?php endif; ?>
-          <?= \SUFI\format_content((string) $post['content']) ?>
-          <?php foreach ($atts as $att):
-              $url = is_array($att) ? (string) ($att['url'] ?? '') : '';
-              if ($url === '') { continue; }
-              $desc = is_array($att) ? trim((string) ($att['name'] ?? '')) : '';
-          ?>
+            <?php endif; ?>
+            <?= \SUFI\format_content((string) $post['content']) ?>
+            <?php foreach ($atts as $att) :
+                $url = is_array($att) ? (string) ($att['url'] ?? '') : '';
+                if ($url === '') {
+                    continue;
+                }
+                $desc = is_array($att) ? trim((string) ($att['name'] ?? '')) : '';
+                ?>
           <figure>
             <img src="<?= htmlspecialchars($url) ?>" alt="<?= htmlspecialchars($desc) ?>" loading="lazy">
-            <?php if ($desc !== ''): ?><figcaption><?= htmlspecialchars($desc) ?></figcaption><?php endif; ?>
+                <?php if ($desc !== '') :
+                    ?><figcaption><?= htmlspecialchars($desc) ?></figcaption><?php
+                endif; ?>
           </figure>
-          <?php endforeach; ?>
-          <?php if ($cwd !== ''): ?>
+            <?php endforeach; ?>
+            <?php if ($cwd !== '') : ?>
           </details>
-          <?php endif; ?>
+            <?php endif; ?>
         </div>
       </article>
-      <?php endforeach; ?>
+        <?php endforeach; ?>
     </div>
     <?php endif; ?>
   </section>

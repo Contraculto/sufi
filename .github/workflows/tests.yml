@@ -14,10 +14,14 @@ jobs:
       matrix:
         php: ['8.1', '8.2', '8.3', '8.4', '8.5']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: pdo_sqlite, openssl
+          extensions: pdo_sqlite, mbstring, openssl
           coverage: none
+      - name: Install PHPStan and PHPCS
+        run: composer global require --no-interaction --no-progress phpstan/phpstan:^2.0 squizlabs/php_codesniffer:^4.0
+      - name: Add Composer global bin dir to PATH
+        run: echo "$(composer global config bin-dir --absolute)" >> "$GITHUB_PATH"
       - run: ./scripts/test.sh

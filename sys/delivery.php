@@ -1,4 +1,5 @@
 <?php
+
 namespace SUFI;
 
 /**
@@ -13,7 +14,8 @@ namespace SUFI;
  * Append to a single rotated log file. Never create a file per request: the
  * inbox is public, so that would let anyone fill sys/logs/.
  */
-function save_log($label, $message) {
+function save_log($label, $message)
+{
     global $directories;
 
     $file = ($directories['logs'] ?? sys_get_temp_dir()) . '/security.log';
@@ -31,7 +33,8 @@ function save_log($label, $message) {
 
 // ── Signed requests ───────────────────────────────────────────────────────────
 
-function generate_signed_headers($message, $host, $path, $method) {
+function generate_signed_headers($message, $host, $path, $method)
+{
     global $base_url, $key_private;
 
     $keyId  = "{$base_url}ap/actor#main-key";
@@ -73,7 +76,8 @@ function generate_signed_headers($message, $host, $path, $method) {
 }
 
 /** Deliver one activity now. Returns the HTTP status, or 0 if unreachable. */
-function raw_send($inbox, $message) {
+function raw_send($inbox, $message)
+{
     // An inbox URL comes from a remote actor document. Never let it point the
     // server at plain HTTP, loopback, private or link-local addresses: that is
     // an SSRF primitive, not just a federation quirk.
@@ -84,7 +88,9 @@ function raw_send($inbox, $message) {
     }
 
     $parsed = parse_url($target);
-    if (empty($parsed['host'])) { return false; }
+    if (empty($parsed['host'])) {
+        return false;
+    }
 
     $host = $parsed['host'] . (isset($parsed['port']) ? ':' . $parsed['port'] : '');
     $path = ($parsed['path'] ?? '/') . (isset($parsed['query']) ? '?' . $parsed['query'] : '');
@@ -111,9 +117,12 @@ function raw_send($inbox, $message) {
 
 // ── Delivery queue ────────────────────────────────────────────────────────────
 
-function schedule_drain() {
+function schedule_drain()
+{
     static $scheduled = false;
-    if ($scheduled) { return; }
+    if ($scheduled) {
+        return;
+    }
     $scheduled = true;
 
     register_shutdown_function(function () {
@@ -129,7 +138,8 @@ function schedule_drain() {
 }
 
 /** Queue an activity for one inbox and try to deliver it after the response. */
-function sendMessageToSingle($inbox, $message) {
+function sendMessageToSingle($inbox, $message)
+{
     global $db_handler;
 
     \SUFI\System\Database\enqueue_delivery($db_handler, $inbox, $message);
@@ -137,44 +147,57 @@ function sendMessageToSingle($inbox, $message) {
 }
 
 /** Fan-out: queue once per unique inbox, deliver after the response. */
-function sendToFollowers($message) {
+function sendToFollowers($message)
+{
     global $db_handler;
 
     $queued = [];
     foreach (\SUFI\System\Database\get_followers($db_handler) as $follower) {
         $inbox = (string) $follower['inbox'];
-        if ($inbox === '' || isset($queued[$inbox])) { continue; }
+        if ($inbox === '' || isset($queued[$inbox])) {
+            continue;
+        }
         $queued[$inbox] = true;
         \SUFI\System\Database\enqueue_delivery($db_handler, $inbox, $message);
     }
 
-    if ($queued) { schedule_drain(); }
+    if ($queued) {
+        schedule_drain();
+    }
 }
 
 // ── Rate limiting ─────────────────────────────────────────────────────────────
 
-function rate_limit_file($key) {
+function rate_limit_file($key)
+{
     global $directories;
 
     $dir = dirname($directories['logs'] ?? __DIR__) . '/cache';
-    if (!is_dir($dir)) { @mkdir($dir, 0750, true); }
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0750, true);
+    }
 
     return $dir . '/ratelimit-' . sha1($key) . '.json';
 }
 
-function rate_limit_events($key, $window) {
+function rate_limit_events($key, $window)
+{
     $hits = json_decode((string) @file_get_contents(rate_limit_file($key)), true);
-    if (!is_array($hits)) { return []; }
+    if (!is_array($hits)) {
+        return [];
+    }
 
     $cutoff = time() - max(1, (int) $window);
     return array_values(array_filter($hits, fn($t) => (int) $t > $cutoff));
 }
 
-function rate_limit_count($key, $window) {
+function rate_limit_count($key, $window)
+{
     return count(rate_limit_events($key, $window));
 }
 
-function rate_limit_hit($key, $window = 3600) {
+function rate_limit_hit($key, $window = 3600)
+{
     // Prune to the caller's window, not a day: a long-lived file of every
     // timestamp makes both the file and the next count grow without bound.
     $hits   = rate_limit_events($key, max(60, (int) $window));
@@ -182,14 +205,16 @@ function rate_limit_hit($key, $window = 3600) {
     @file_put_contents(rate_limit_file($key), json_encode($hits), LOCK_EX);
 }
 
-function rate_limit_clear($key) {
+function rate_limit_clear($key)
+{
     @unlink(rate_limit_file($key));
 }
 
 // ── Actor helpers ─────────────────────────────────────────────────────────────
 
 /** "@user@host" from an actor URI, preferring the actor's own username. */
-function actor_handle($uri, $doc = []) {
+function actor_handle($uri, $doc = [])
+{
     $parts = parse_url((string) $uri);
     $host  = ($parts['host'] ?? '') . (isset($parts['port']) ? ':' . $parts['port'] : '');
     // Mastodon-style actor paths already start with "@" (/@user); don't double it.
@@ -199,14 +224,16 @@ function actor_handle($uri, $doc = []) {
 }
 
 /** Backoff schedule, in seconds, indexed by attempt number. */
-function next_delivery_time($attempts) {
+function next_delivery_time($attempts)
+{
     $delays = [60, 300, 900, 3600, 21600];
     $delay  = $delays[min(max((int) $attempts, 1), count($delays)) - 1];
     return gmdate('Y-m-d H:i:s', time() + $delay);
 }
 
 /** Try to deliver queued activities. Returns how many succeeded. */
-function deliver_pending($limit = 25) {
+function deliver_pending($limit = 25)
+{
     global $db_handler;
 
     $sent = 0;
@@ -235,11 +262,16 @@ function deliver_pending($limit = 25) {
                 ? \SUFI\System\Database\remove_followers_by_inbox($db_handler, $row['inbox'])
                 : 0;
 
-            save_log('Delivery.Dropped',
-                "inbox: {$row['inbox']} status: {$status} attempts: {$attempts} followers_removed: {$removed}");
+            save_log(
+                'Delivery.Dropped',
+                "inbox: {$row['inbox']} status: {$status} attempts: {$attempts} followers_removed: {$removed}"
+            );
         } else {
             \SUFI\System\Database\retry_delivery(
-                $db_handler, $row['id'], $attempts, next_delivery_time($attempts)
+                $db_handler,
+                $row['id'],
+                $attempts,
+                next_delivery_time($attempts)
             );
         }
     }
@@ -253,28 +285,40 @@ function deliver_pending($limit = 25) {
  * Only https to public hosts, unless $allow_private_fetch is on (local dev and
  * the test suite use http://127.0.0.1).
  */
-function fetch_allowed_url($url) {
+function fetch_allowed_url($url)
+{
     global $allow_private_fetch;
 
     // No whitespace or control characters: they have no business in an actor,
     // key or inbox URL and could break out of the signed header block.
-    if (!is_string($url) || preg_match('/[\x00-\x20\x7f]/', $url)) { return null; }
+    if (!is_string($url) || preg_match('/[\x00-\x20\x7f]/', $url)) {
+        return null;
+    }
 
     $parts  = parse_url($url);
     $scheme = strtolower($parts['scheme'] ?? '');
 
-    if (!in_array($scheme, ['http', 'https'], true)) { return null; }
-    if (!empty($allow_private_fetch)) { return $url; }
-    if ($scheme !== 'https') { return null; }
+    if (!in_array($scheme, ['http', 'https'], true)) {
+        return null;
+    }
+    if (!empty($allow_private_fetch)) {
+        return $url;
+    }
+    if ($scheme !== 'https') {
+        return null;
+    }
 
     $host = $parts['host'] ?? '';
     return ($host !== '' && host_is_public($host)) ? $url : null;
 }
 
 /** Reject loopback, private and link-local addresses (including resolved ones). */
-function host_is_public($host) {
+function host_is_public($host)
+{
     static $seen = [];
-    if (isset($seen[$host])) { return $seen[$host]; }
+    if (isset($seen[$host])) {
+        return $seen[$host];
+    }
 
     // A URL host may be an IPv6 literal in brackets; filter_var wants it bare.
     if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
@@ -287,11 +331,15 @@ function host_is_public($host) {
             $ips[] = $ip;
         }
         foreach (@dns_get_record($host, DNS_AAAA) ?: [] as $record) {
-            if (!empty($record['ipv6'])) { $ips[] = $record['ipv6']; }
+            if (!empty($record['ipv6'])) {
+                $ips[] = $record['ipv6'];
+            }
         }
     }
 
-    if (!$ips) { return $seen[$host] = false; }
+    if (!$ips) {
+        return $seen[$host] = false;
+    }
 
     foreach ($ips as $ip) {
         if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
@@ -302,28 +350,39 @@ function host_is_public($host) {
     return $seen[$host] = true;
 }
 
-function cache_path($url) {
+function cache_path($url)
+{
     global $directories;
 
     $dir = dirname($directories['logs'] ?? __DIR__) . '/cache';
-    if (!is_dir($dir)) { @mkdir($dir, 0750, true); }
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0750, true);
+    }
 
     return $dir . '/' . hash('sha256', $url) . '.json';
 }
 
-function cache_read($file) {
-    if (!is_file($file)) { return [false, null]; }
+function cache_read($file)
+{
+    if (!is_file($file)) {
+        return [false, null];
+    }
 
     $entry = json_decode((string) @file_get_contents($file), true);
-    if (!is_array($entry) || !array_key_exists('data', $entry)) { return [false, null]; }
+    if (!is_array($entry) || !array_key_exists('data', $entry)) {
+        return [false, null];
+    }
 
     $ttl = !empty($entry['ok']) ? 300 : 30;
-    if (time() - (int) @filemtime($file) > $ttl) { return [false, null]; }
+    if (time() - (int) @filemtime($file) > $ttl) {
+        return [false, null];
+    }
 
     return [true, $entry['data']];
 }
 
-function cache_write($file, $ok, $data) {
+function cache_write($file, $ok, $data)
+{
     @file_put_contents($file, json_encode(['ok' => $ok, 'data' => $data]), LOCK_EX);
 }
 
@@ -334,7 +393,8 @@ function cache_write($file, $ok, $data) {
  * cache so repeated deliveries from the same server do not refetch its actor
  * document every time.
  */
-function fetch_json($url) {
+function fetch_json($url)
+{
     $target = fetch_allowed_url($url);
     if ($target === null) {
         save_log('Fetch.Blocked', (string) $url);
@@ -343,7 +403,9 @@ function fetch_json($url) {
 
     $cache = cache_path($target);
     [$hit, $data] = cache_read($cache);
-    if ($hit) { return $data; }
+    if ($hit) {
+        return $data;
+    }
 
     $parsed = parse_url($target);
     $host   = $parsed['host'] . (isset($parsed['port']) ? ':' . $parsed['port'] : '');
@@ -358,9 +420,29 @@ function fetch_json($url) {
         'timeout'         => 4,
     ]]);
 
-    $body   = @file_get_contents($target, false, $ctx);
+    // Cap how much of a remote response we read into memory: key and actor
+    // URLs come from untrusted inbox payloads, and an unbounded GET lets a
+    // hostile host stream hundreds of MB into a PHP worker before auth.
+    global $max_fetch_bytes;
+    $max_bytes = max(65536, (int) ($max_fetch_bytes ?? 2097152));
+    $fp        = @fopen($target, 'rb', false, $ctx);
+    $body      = '';
+    if ($fp !== false) {
+        $read = stream_get_contents($fp, $max_bytes + 1);
+        fclose($fp);
+        if ($read !== false) {
+            $body = $read;
+        }
+    }
     $status = $http_response_header[0] ?? '';
-    $ok     = $body !== false && preg_match('#^HTTP/\S+\s+2\d\d#', $status);
+
+    if (strlen($body) > $max_bytes) {
+        save_log('Fetch.TooLarge', "{$target} exceeds {$max_bytes} bytes");
+        cache_write($cache, false, null);
+        return null;
+    }
+
+    $ok     = $body !== '' && preg_match('#^HTTP/\S+\s+2\d\d#', $status);
 
     $data = $ok ? json_decode($body, true) : null;
     $ok   = is_array($data);
@@ -375,16 +457,20 @@ function fetch_json($url) {
     return $data;
 }
 
-function getDataFromURl($url) {
+function getDataFromURl($url)
+{
     static $cache = [];
 
     $url = (string) $url;
-    if (array_key_exists($url, $cache)) { return $cache[$url]; }
+    if (array_key_exists($url, $cache)) {
+        return $cache[$url];
+    }
 
     return $cache[$url] = fetch_json(strtok($url, '#'));
 }
 
-function getUserDetails($handle) {
+function getUserDetails($handle)
+{
     global $remote_scheme;
 
     $parts = explode("@", ltrim((string) $handle, "@"));
@@ -395,8 +481,10 @@ function getUserDetails($handle) {
 
     // A handle becomes part of a URL: reject names/hosts that could smuggle a
     // path, query or different host into the WebFinger request.
-    if (!preg_match('/^[\p{L}\p{N}_.-]{1,64}$/u', $follow_name)
-        || !preg_match('/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/', $follow_server)) {
+    if (
+        !preg_match('/^[\p{L}\p{N}_.-]{1,64}$/u', $follow_name)
+        || !preg_match('/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/', $follow_server)
+    ) {
         return ["profile" => null, "inbox" => null];
     }
 
@@ -409,10 +497,18 @@ function getUserDetails($handle) {
 
     $links = is_array($webfinger["links"] ?? null) ? $webfinger["links"] : [];
     foreach ($links as $link) {
-        if (!is_array($link)) { continue; }
-        if (($link["rel"] ?? '') === "self")        { $profile_url = $link["href"] ?? null; }
-        if (($link["rel"] ?? '') === "inbox")       { $profile_inbox = $link["href"] ?? null; }
-        if (($link["rel"] ?? '') === "sharedInbox") { $profile_inbox = $link["href"] ?? null; }
+        if (!is_array($link)) {
+            continue;
+        }
+        if (($link["rel"] ?? '') === "self") {
+            $profile_url = $link["href"] ?? null;
+        }
+        if (($link["rel"] ?? '') === "inbox") {
+            $profile_inbox = $link["href"] ?? null;
+        }
+        if (($link["rel"] ?? '') === "sharedInbox") {
+            $profile_inbox = $link["href"] ?? null;
+        }
     }
 
     // A WebFinger document is remote-controlled: never keep a non-HTTP URL as

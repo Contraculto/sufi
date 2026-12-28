@@ -1,4 +1,5 @@
 <?php
+
 // Fill in actor handles on inbox items stored before handles were recorded.
 // Fetches each distinct actor once (respecting the normal fetch guards and
 // cache) and skips anything that cannot be resolved, so it is safe to re-run.
@@ -13,7 +14,7 @@ if (PHP_SAPI !== 'cli') {
 
 $root = dirname(__DIR__, 2);
 
-require $root . '/sys/config.php';
+require $root . '/sys/bootstrap.php';
 require $root . '/sys/database.php';
 require $root . '/sys/delivery.php';
 
@@ -32,7 +33,9 @@ $skipped = 0;
 
 foreach ($rows as $row) {
     $uri = (string) $row['actor_uri'];
-    if ($uri === '') { continue; }
+    if ($uri === '') {
+        continue;
+    }
 
     $doc = SUFI\getDataFromURl($uri);
     if (!is_array($doc) || empty($doc['preferredUsername'])) {

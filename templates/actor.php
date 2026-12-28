@@ -1,7 +1,9 @@
 <?php
+
 namespace SUFI\Templates;
 
-function actor($user_data) {
+function actor($user_data)
+{
     global $base_url, $username;
     $base = $base_url;
 

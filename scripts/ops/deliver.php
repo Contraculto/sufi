@@ -1,4 +1,5 @@
 <?php
+
 // SUFI delivery worker. Drains the Delivery queue and retries with backoff.
 // Run it from cron (see deploy/ or scripts/deploy.sh):
 //
@@ -14,7 +15,7 @@ if (PHP_SAPI !== 'cli') {
 
 $root = dirname(__DIR__, 2);
 
-require $root . '/sys/config.php';
+require $root . '/sys/bootstrap.php';
 require $root . '/sys/database.php';
 require $root . '/sys/delivery.php';
 

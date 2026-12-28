@@ -1,4 +1,5 @@
 # Secrets / runtime data
+sys/config.php
 sys/private.pem
 sys/public.pem
 sys/*.pem
