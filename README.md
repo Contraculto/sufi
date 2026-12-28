@@ -373,6 +373,23 @@ and `sys/private.pem` alone on the server.
 Schema changes (including schema version 6 `InboxSeen` from 1.0.1) run
 automatically on the first request after an upgrade.
 
+**Upgrading with `git pull` or `git checkout` from 1.0.x:** in 1.0.x `sys/config.php`
+was tracked in git and you edited it in place. In 1.1.0 it is removed from git and
+gitignored so it never conflicts or gets committed again. Because git refuses to
+check out over local edits to a tracked file, back up your config first, switch
+to the release, then put it back (it is now untracked and ignored):
+
+```bash
+cp sys/config.php /tmp/sufi-config-backup.php
+git checkout v1.1.0   # or git pull for the main branch
+cp /tmp/sufi-config-backup.php sys/config.php
+rm /tmp/sufi-config-backup.php
+```
+
+Keep your existing `sys/config.php` on upgrades; new defaults in
+`sys/bootstrap.php` fill in any setting you have not set. Only fresh installs
+need `cp sys/config.example.php sys/config.php`
+
 After upgrading past schema v5 (the inbox/timeline split), classify the rows you
 already have once:
 
