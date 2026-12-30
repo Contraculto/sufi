@@ -19,11 +19,13 @@ $username = 'alice';
 //   php -r "echo password_hash('your-password', PASSWORD_DEFAULT), PHP_EOL;"
 $password = 'change-this-to-a-long-random-string';
 
-// Web panel at /sufi/. Set false to disable it.
+// Web panel defaults to /sufi/. Set false to disable it.
 $panel_enabled = true;
 
-// Optional: give the panel its own host, for example:
-// Actor, webfinger and inbox URLs stay on $base_url; only the panel moves.
+// Optional: move just the panel, for example when /sufi/ is a static project
+// page or the panel lives on its own host. Actor, webfinger and inbox URLs stay
+// on $base_url; only the panel moves.
+// $panel_url = 'https://example.com/sufi/panel/';
 // $panel_url = 'https://sufi.example.com/';
 
 // Profile shown to other servers. Only used when the Actor row is created for
@@ -52,6 +54,7 @@ $remote_scheme = 'https';
 // $collection_page_size = 40;
 // $max_post_chars      = 500;
 // $max_upload_bytes    = 5 * 1024 * 1024;
+// $max_media_bytes     = 10 * 1024 * 1024;
 // $inbox_retention_days = 90;
 // $session_lifetime    = 43200;
 // $inbox_rate_limit    = 120;

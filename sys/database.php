@@ -18,7 +18,7 @@ function connect_database()
     }
 }
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 9;
 
 function init_schema($DBH)
 {
@@ -65,6 +65,50 @@ function init_schema($DBH)
             )"
         );
         $DBH->exec('CREATE INDEX IF NOT EXISTS InboxSeen_created ON InboxSeen (created_at)');
+    }
+
+    if ($version < 7) {
+        // v7: local outgoing reactions — like, boost and bookmark state
+        $DBH->exec(
+            "CREATE TABLE IF NOT EXISTS LocalAction (
+                kind         TEXT NOT NULL,
+                object_uri   TEXT NOT NULL,
+                activity_id  TEXT NOT NULL DEFAULT '',
+                target_inbox TEXT NOT NULL DEFAULT '',
+                created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (kind, object_uri)
+            )"
+        );
+        $DBH->exec('CREATE INDEX IF NOT EXISTS LocalAction_object ON LocalAction (object_uri)');
+    }
+
+    if ($version < 8) {
+        // v8: account mutes and domain rules (mute/block)
+        $DBH->exec(
+            "CREATE TABLE IF NOT EXISTS Mute (
+                actor_uri    TEXT PRIMARY KEY,
+                actor_handle TEXT NOT NULL DEFAULT '',
+                created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+            )"
+        );
+        $DBH->exec(
+            "CREATE TABLE IF NOT EXISTS DomainRule (
+                domain     TEXT PRIMARY KEY,
+                kind       TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )"
+        );
+    }
+
+    if ($version < 9) {
+        // v9: composer drafts
+        $DBH->exec(
+            "CREATE TABLE IF NOT EXISTS Draft (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                data       TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )"
+        );
     }
 
     $DBH->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
@@ -434,6 +478,107 @@ function remove_block($DBH, $actor_uri)
     run($DBH, "DELETE FROM Block WHERE actor_uri = ?", [$actor_uri]);
 }
 
+// ── Mutes and domain rules ───────────────────────────────────────────────────
+
+function normalize_domain(string $domain): string
+{
+    $domain = strtolower(trim($domain));
+    $domain = preg_replace('#^https?://#i', '', $domain);
+    $domain = explode('/', (string) $domain)[0];
+    $domain = preg_replace('/:\d+$/', '', (string) $domain);
+    return trim((string) $domain, '.');
+}
+
+function actor_domain(string $uri): string
+{
+    $host = parse_url($uri, PHP_URL_HOST);
+    return strtolower((string) $host);
+}
+
+function domain_matches(string $host, string $rule): bool
+{
+    return $host !== '' && ($host === $rule || str_ends_with($host, '.' . $rule));
+}
+
+function get_mutes($DBH): array
+{
+    return get($DBH, "SELECT * FROM Mute ORDER BY created_at DESC, actor_uri");
+}
+
+function get_mute($DBH, string $actor_uri)
+{
+    $rows = get($DBH, "SELECT * FROM Mute WHERE actor_uri = ? LIMIT 1", [$actor_uri]);
+    return $rows[0] ?? null;
+}
+
+function add_mute($DBH, string $actor_uri, string $actor_handle = ''): void
+{
+    run(
+        $DBH,
+        "INSERT OR REPLACE INTO Mute (actor_uri, actor_handle) VALUES (?, ?)",
+        [$actor_uri, $actor_handle]
+    );
+}
+
+function remove_mute($DBH, string $actor_uri): void
+{
+    run($DBH, "DELETE FROM Mute WHERE actor_uri = ?", [$actor_uri]);
+}
+
+function get_domain_rules($DBH): array
+{
+    return get($DBH, "SELECT * FROM DomainRule ORDER BY created_at DESC, domain");
+}
+
+function domain_rule_for($DBH, string $actor_uri): ?string
+{
+    $host = actor_domain($actor_uri);
+    if ($host === '') {
+        return null;
+    }
+    $muted = false;
+    foreach (get_domain_rules($DBH) as $row) {
+        if (!domain_matches($host, (string) $row['domain'])) {
+            continue;
+        }
+        if (($row['kind'] ?? '') === 'block') {
+            return 'block';
+        }
+        $muted = true;
+    }
+    return $muted ? 'mute' : null;
+}
+
+function set_domain_rule($DBH, string $domain, string $kind): void
+{
+    $domain = normalize_domain($domain);
+    if ($domain === '' || !in_array($kind, ['mute', 'block'], true)) {
+        return;
+    }
+    run(
+        $DBH,
+        "INSERT OR REPLACE INTO DomainRule (domain, kind) VALUES (?, ?)",
+        [$domain, $kind]
+    );
+}
+
+function remove_domain_rule($DBH, string $domain): void
+{
+    $domain = normalize_domain($domain);
+    run($DBH, "DELETE FROM DomainRule WHERE domain = ?", [$domain]);
+}
+
+function actor_is_hidden($DBH, string $actor_uri): bool
+{
+    if ($actor_uri === '') {
+        return false;
+    }
+    if (get_mute($DBH, $actor_uri) || get_block($DBH, $actor_uri)) {
+        return true;
+    }
+    return domain_rule_for($DBH, $actor_uri) !== null;
+}
+
 // ── Delivery queue ────────────────────────────────────────────────────────────
 
 function enqueue_delivery($DBH, $inbox, $data)
@@ -502,6 +647,53 @@ function remove_like($DBH, $object_uri, $actor_uri)
 function remove_likes_for_object($DBH, $object_uri)
 {
     run($DBH, "DELETE FROM Like WHERE object_uri = ?", [$object_uri]);
+}
+
+// ── Local actions (outgoing likes, boosts, bookmarks) ────────────────────────
+
+function local_action_state($DBH, string $object_uri): array
+{
+    $state = ['like' => false, 'boost' => false, 'bookmark' => false];
+    if ($object_uri === '') {
+        return $state;
+    }
+    foreach (get($DBH, "SELECT kind FROM LocalAction WHERE object_uri = ?", [$object_uri]) as $row) {
+        $kind = (string) ($row['kind'] ?? '');
+        if (array_key_exists($kind, $state)) {
+            $state[$kind] = true;
+        }
+    }
+    return $state;
+}
+
+function get_local_action($DBH, string $kind, string $object_uri)
+{
+    $rows = get(
+        $DBH,
+        "SELECT * FROM LocalAction WHERE kind = ? AND object_uri = ? LIMIT 1",
+        [$kind, $object_uri]
+    );
+    return $rows[0] ?? null;
+}
+
+function set_local_action(
+    $DBH,
+    string $kind,
+    string $object_uri,
+    string $activity_id = '',
+    string $target_inbox = ''
+): void {
+    run(
+        $DBH,
+        "INSERT OR REPLACE INTO LocalAction (kind, object_uri, activity_id, target_inbox)
+         VALUES (?, ?, ?, ?)",
+        [$kind, $object_uri, $activity_id, $target_inbox]
+    );
+}
+
+function remove_local_action($DBH, string $kind, string $object_uri): void
+{
+    run($DBH, "DELETE FROM LocalAction WHERE kind = ? AND object_uri = ?", [$kind, $object_uri]);
 }
 
 // ── Posts (extended) ──────────────────────────────────────────────────────────
@@ -742,6 +934,35 @@ function prune_inbox($DBH, $days)
     run($DBH, "DELETE FROM InboxItem WHERE created_at < datetime('now', ?)", ["-{$days} days"]);
     run($DBH, "DELETE FROM InboxSeen WHERE created_at < datetime('now', ?)", ["-{$days} days"]);
     return $DBH->query("SELECT changes()")->fetchColumn();
+}
+
+// ── Drafts ───────────────────────────────────────────────────────────────────
+
+function get_drafts($DBH): array
+{
+    return get($DBH, "SELECT * FROM Draft ORDER BY updated_at DESC, id DESC LIMIT 100");
+}
+
+function get_draft($DBH, int $id)
+{
+    $rows = get($DBH, "SELECT * FROM Draft WHERE id = ? LIMIT 1", [$id]);
+    return $rows[0] ?? null;
+}
+
+function save_draft($DBH, int $id, array $data): int
+{
+    $json = json_encode($data);
+    if ($id > 0 && get_draft($DBH, $id)) {
+        run($DBH, "UPDATE Draft SET data = ?, updated_at = datetime('now') WHERE id = ?", [$json, $id]);
+        return $id;
+    }
+    run($DBH, "INSERT INTO Draft (data) VALUES (?)", [$json]);
+    return (int) $DBH->lastInsertId();
+}
+
+function delete_draft($DBH, int $id): void
+{
+    run($DBH, "DELETE FROM Draft WHERE id = ?", [$id]);
 }
 
 /**

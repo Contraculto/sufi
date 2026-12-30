@@ -17,7 +17,7 @@ $db_handler = SUFI\System\Database\connect_database();
 $days       = max(1, (int) ($inbox_retention_days ?? 90));
 $deleted    = SUFI\System\Database\prune_inbox($db_handler, $days);
 
-// Uploaded images that nothing references and that are older than a day
+// Uploaded media that nothing references and that are older than a day
 // (a day of slack so a compose in progress is never cleaned up). "Nothing"
 // means no post and not the actor's avatar — an uploaded avatar is stored
 // only in Actor.icon, so checking posts alone would delete it.

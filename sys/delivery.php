@@ -149,16 +149,26 @@ function sendMessageToSingle($inbox, $message)
 /** Fan-out: queue once per unique inbox, deliver after the response. */
 function sendToFollowers($message)
 {
+    sendToFollowersAndInbox($message);
+}
+
+/** Fan-out to followers plus an optional extra inbox (e.g. the boosted author). */
+function sendToFollowersAndInbox($message, $inbox = null)
+{
     global $db_handler;
 
     $queued = [];
     foreach (\SUFI\System\Database\get_followers($db_handler) as $follower) {
-        $inbox = (string) $follower['inbox'];
-        if ($inbox === '' || isset($queued[$inbox])) {
-            continue;
+        $target = (string) $follower['inbox'];
+        if ($target !== '') {
+            $queued[$target] = true;
         }
+    }
+    if (is_string($inbox) && $inbox !== '') {
         $queued[$inbox] = true;
-        \SUFI\System\Database\enqueue_delivery($db_handler, $inbox, $message);
+    }
+    foreach (array_keys($queued) as $target) {
+        \SUFI\System\Database\enqueue_delivery($db_handler, $target, $message);
     }
 
     if ($queued) {
@@ -467,6 +477,30 @@ function getDataFromURl($url)
     }
 
     return $cache[$url] = fetch_json(strtok($url, '#'));
+}
+
+/**
+ * Resolve the object URL of an Announce into the actual ActivityStreams
+ * document so the panel can show the boosted content instead of just a link.
+ * Returns null when the URL is blocked, unreachable or not a JSON object.
+ */
+function resolve_boosted_object($uri): ?array
+{
+    $uri = trim((string) $uri);
+    if ($uri === '' || !preg_match('#^https?://#i', $uri)) {
+        return null;
+    }
+    $doc = getDataFromURl($uri);
+    if (!is_array($doc)) {
+        return null;
+    }
+    if (in_array($doc['type'] ?? null, ['Create', 'Update'], true) && is_array($doc['object'] ?? null)) {
+        $doc = $doc['object'];
+    }
+    if (!is_string($doc['id'] ?? null) || $doc['id'] === '') {
+        $doc['id'] = $uri;
+    }
+    return $doc;
 }
 
 function getUserDetails($handle)

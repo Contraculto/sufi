@@ -11,7 +11,11 @@ namespace SUFI;
 // A general ceiling before php://input is read; uploads get headroom for the
 // multipart wrapper, and the inbox has a tighter limit below.
 $max_request_bytes = (int) ($max_request_bytes
-    ?? max(12 * 1024 * 1024, (int) ($max_upload_bytes ?? 0) + 1024 * 1024));
+    ?? max(
+        12 * 1024 * 1024,
+        (int) ($max_upload_bytes ?? 0) + 1024 * 1024,
+        (int) ($max_media_bytes ?? 0) + 1024 * 1024
+    ));
 if (
     ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
     && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > $max_request_bytes

@@ -18,7 +18,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: pdo_sqlite, mbstring, openssl
+          extensions: pdo_sqlite, mbstring, fileinfo, openssl
           coverage: none
       - name: Install PHPStan and PHPCS
         run: composer global require --no-interaction --no-progress phpstan/phpstan:^2.0 squizlabs/php_codesniffer:^4.0

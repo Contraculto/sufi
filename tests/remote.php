@@ -55,6 +55,24 @@ if ($uri === '/big-actor.json') {
     exit;
 }
 
+if ($uri === '/notes/boosted-1' || $uri === '/notes/backfill-1') {
+    $suffix = $uri === '/notes/boosted-1' ? 'boosted' : 'backfilled';
+    echo json_encode([
+        '@context' => 'https://www.w3.org/ns/activitystreams',
+        'id'       => "http://{$host}{$uri}",
+        'type'     => 'Note',
+        'attributedTo' => "http://{$host}/u/bob",
+        'content'  => "<p>the {$suffix} post body from the remote fixture</p>",
+        'attachment' => [[
+            'type' => 'Image',
+            'mediaType' => 'image/png',
+            'url' => "http://{$host}/media/{$suffix}.png",
+            'name' => "{$suffix} pic",
+        ]],
+    ]);
+    exit;
+}
+
 if ($uri === '/inbox' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     if (is_file($log_path . '.fail')) {
         http_response_code(500);

@@ -3,7 +3,7 @@
 #
 # A file missing from the lists below is a file that silently does not get
 # deployed; the two SUFI outages so far came from exactly that. Runs offline and
-# is the first step of scripts/test.sh and of the devkit unit.
+# is the first step of scripts/test.sh and of the deploy pipeline.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,7 +11,7 @@ PHP_BIN="${PHP:-php}"
 
 APP_FILES=(index.php .htaccess README.md CHANGELOG.md LICENSE templates fonts deploy)
 SYS_FILES=(sys/bootstrap.php sys/request.php sys/database.php sys/sufi.sql sys/delivery.php)
-OPS_FILES=(deliver.php health.php backup.sh restore.sh prune.php backfill.php reclassify.php)
+OPS_FILES=(deliver.php health.php backup.sh restore.sh prune.php backfill.php reclassify.php backfill-boosts.php)
 
 for f in "${APP_FILES[@]}" "${SYS_FILES[@]}"; do
     [[ -e "$ROOT/$f" ]] || { echo "missing $f" >&2; exit 1; }

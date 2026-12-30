@@ -49,6 +49,23 @@ CREATE TABLE IF NOT EXISTS Like (
     UNIQUE(object_uri, actor_uri)
 );
 
+CREATE TABLE IF NOT EXISTS LocalAction (
+    kind         TEXT NOT NULL,
+    object_uri   TEXT NOT NULL,
+    activity_id  TEXT NOT NULL DEFAULT '',
+    target_inbox TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (kind, object_uri)
+);
+
+CREATE INDEX IF NOT EXISTS LocalAction_object ON LocalAction (object_uri);
+
+CREATE TABLE IF NOT EXISTS Draft (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    data       TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS InboxItem (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     type         TEXT NOT NULL,
@@ -68,6 +85,18 @@ CREATE TABLE IF NOT EXISTS InboxSeen (
 );
 
 CREATE INDEX IF NOT EXISTS InboxSeen_created ON InboxSeen (created_at);
+
+CREATE TABLE IF NOT EXISTS Mute (
+    actor_uri    TEXT PRIMARY KEY,
+    actor_handle TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS DomainRule (
+    domain     TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 CREATE TABLE IF NOT EXISTS Block (
     actor_uri  TEXT PRIMARY KEY,

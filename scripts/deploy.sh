@@ -42,7 +42,7 @@ for arg in "$@"; do
 done
 
 SYS_FILES=(sys/bootstrap.php sys/request.php sys/database.php sys/sufi.sql sys/delivery.php)
-OPS_FILES=(deliver.php health.php backup.sh restore.sh prune.php backfill.php reclassify.php)
+OPS_FILES=(deliver.php health.php backup.sh restore.sh prune.php backfill.php reclassify.php backfill-boosts.php)
 
 log() { printf '[deploy] %s\n' "$*"; }
 die() { printf '[deploy] ERROR: %s\n' "$*" >&2; exit 1; }

@@ -1,5 +1,5 @@
 <?php
-global $server, $username, $user_data, $base_url, $db_handler;
+global $server, $username, $user_data, $base_url, $panel_url, $db_handler;
 
 require_once __DIR__ . '/_theme.php';
 
@@ -29,27 +29,22 @@ $home_css = <<<'CSS'
 }
 .stats b {
     display: block;
-    font: 400 1.9rem/1.1 var(--display);
+    font: 400 2rem/1.05 var(--display);
     text-transform: uppercase;
-    letter-spacing: normal;
     color: var(--ink);
 }
 .stats span {
-    font: 700 .64rem/1.6 var(--mono);
+    font: 600 .68rem/1.5 var(--sans);
     text-transform: uppercase;
-    letter-spacing: .12em;
+    letter-spacing: .08em;
     color: var(--ink-soft);
 }
-.entry-body figure { margin: .6rem 0; }
-.entry-body figure img {
-    max-width: 100%;
-    display: block;
-    border: 1px solid var(--line);
-}
-.entry-body figcaption { font: .7rem/1.5 var(--mono); color: var(--ink-soft); margin-top: .3rem; }
 .visit {
     margin-top: 2.6rem;
-    border: 2px solid var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
     padding: 1.1rem 1.2rem;
 }
 .visit code { font-size: .9rem; overflow-wrap: anywhere; }
@@ -57,9 +52,9 @@ $home_css = <<<'CSS'
     display: flex;
     gap: 1.1rem;
     flex-wrap: wrap;
-    font: .7rem/1.7 var(--mono);
+    font: .72rem/1.7 var(--mono);
     text-transform: uppercase;
-    letter-spacing: .08em;
+    letter-spacing: .06em;
 }
 CSS;
 
@@ -77,7 +72,7 @@ header('Content-Type: text/html; charset=utf-8');
         <h1 class="nameplate"><?= htmlspecialchars($name) ?></h1>
         <div class="handle"><?= htmlspecialchars($handle) ?></div>
       </div>
-      <a class="btn ghost small" href="<?= htmlspecialchars($base) ?>sufi/">owner login</a>
+      <a class="btn ghost small" href="<?= htmlspecialchars($panel_url) ?>">owner login</a>
     </div>
     <p class="epigraph"><?= htmlspecialchars(\SUFI\Templates\theme_epigraph()) ?></p>
   </header>
@@ -105,9 +100,7 @@ header('Content-Type: text/html; charset=utf-8');
     <div class="ledger">
         <?php foreach ($recent as $post) :
             $data = json_decode((string) $post['data'], true) ?: [];
-            $note = $data['object'] ?? $data;
-            $atts = is_array($note['attachment'] ?? null) ? $note['attachment'] : [];
-            $atts = is_array($atts) && isset($atts['url']) ? [$atts] : $atts;
+            $atts = \SUFI\activity_attachments($data);
             $cwd  = trim((string) ($post['summary'] ?? ''));
             ?>
       <article class="entry">
@@ -126,20 +119,7 @@ header('Content-Type: text/html; charset=utf-8');
             <summary>reveal entry</summary>
             <?php endif; ?>
             <?= \SUFI\format_content((string) $post['content']) ?>
-            <?php foreach ($atts as $att) :
-                $url = is_array($att) ? (string) ($att['url'] ?? '') : '';
-                if ($url === '') {
-                    continue;
-                }
-                $desc = is_array($att) ? trim((string) ($att['name'] ?? '')) : '';
-                ?>
-          <figure>
-            <img src="<?= htmlspecialchars($url) ?>" alt="<?= htmlspecialchars($desc) ?>" loading="lazy">
-                <?php if ($desc !== '') :
-                    ?><figcaption><?= htmlspecialchars($desc) ?></figcaption><?php
-                endif; ?>
-          </figure>
-            <?php endforeach; ?>
+            <?= \SUFI\Templates\render_attachments($atts) ?>
             <?php if ($cwd !== '') : ?>
           </details>
             <?php endif; ?>

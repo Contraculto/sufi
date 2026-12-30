@@ -1,8 +1,7 @@
 <?php
 
 // SUFI test suite. Runs against the sandbox started by scripts/test.sh.
-// Plain PHP harness, an accepted exception to the workspace PHP rule (plan
-// 0056): single-file app, no Composer/PHPUnit tree. See docs/architecture.md.
+// Plain PHP harness for a single-file app with no Composer/PHPUnit tree.
 // No network access beyond localhost.
 
 declare(strict_types=1);
@@ -227,6 +226,16 @@ function png_header(int $width, int $height): string
         . png_chunk('IEND', '');
 }
 
+/** Minimal valid 8-bit mono WAV for upload tests. */
+function wav_bytes(): string
+{
+    $data = str_repeat("\x80", 800);
+    $fmt = pack('vvVVvv', 1, 1, 8000, 8000, 1, 8);
+    return 'RIFF' . pack('V', 36 + strlen($data)) . 'WAVE'
+        . 'fmt ' . pack('V', 16) . $fmt
+        . 'data' . pack('V', strlen($data)) . $data;
+}
+
 function multipart(array $fields, string $filename, string $type, string $data): array
 {
     $boundary = '----sufi' . bin2hex(random_bytes(8));
@@ -291,6 +300,12 @@ check(
     true,
     str_contains(implode(',', $r[1]['content-security-policy'] ?? []), "default-src 'none'")
 );
+check(
+    'public CSP allows media attachments',
+    true,
+    str_contains(implode(',', $r[1]['content-security-policy'] ?? []), "media-src 'self' https:")
+);
+check('owner login points at the panel', true, str_contains($r[2], 'href="' . "{$instance}/sufi/" . '"'));
 expect('@handle page', 200, http('GET', "{$instance}/@alice"));
 expect('unknown path', 404, http('GET', "{$instance}/nope"));
 expect('fonts served in dev', 200, http('GET', "{$instance}/fonts/anton-latin.woff2"));
@@ -484,6 +499,7 @@ $jar = '';
 $r = expect('login form', 200, http('GET', "{$instance}/sufi/", null, [], $jar));
 check('login form has password field', true, str_contains($r[2], 'name="password"'));
 check('gate CSP allows self-hosted fonts', true, str_contains(implode(',', $r[1]['content-security-policy'] ?? []), "font-src 'self'"));
+check('panel CSP allows media attachments', true, str_contains(implode(',', $r[1]['content-security-policy'] ?? []), "media-src 'self' https:"));
 $login_csrf = form_token($r[2]);
 check('login form has csrf token', true, $login_csrf !== null);
 
@@ -500,9 +516,27 @@ check('cookie is httponly', true, str_contains(implode(',', $r[1]['set-cookie'] 
 
 $r = expect('panel with session', 200, http('GET', "{$instance}/sufi/", null, [], $jar));
 check('panel rendered', true, str_contains($r[2], 'id="compose"'));
+check('panel renders attachment cards', true, str_contains($r[2], 'function renderAttachments'));
+$r = expect('panel alias /sufi/panel/', 200, http('GET', "{$instance}/sufi/panel/", null, [], $jar));
+check('panel alias renders the panel', true, str_contains($r[2], 'id="compose"'));
 check('panel BASE is instance root', true, str_contains($r[2], 'const BASE = ' . json_encode($instance)));
 $csrf = token($r[2]);
 check('panel exposes csrf token', true, $csrf !== null);
+$tr = expect('thread part one', 200, post("{$instance}/ap/post", [
+    'content' => 'thread part one', 'csrf_token' => $csrf,
+], $jar));
+$thread_first = json_body($tr);
+$tr = expect('thread part two', 200, post("{$instance}/ap/post", [
+    'content' => 'thread part two',
+    'in_reply_to' => $thread_first['object']['id'],
+    'csrf_token' => $csrf,
+], $jar));
+$thread_second = json_body($tr);
+check('thread part two replies to part one', $thread_first['object']['id'], $thread_second['object']['inReplyTo'] ?? null);
+$first_guid = basename((string) ($thread_first['object']['id'] ?? ''));
+$second_guid = basename((string) ($thread_second['object']['id'] ?? ''));
+post("{$instance}/ap/post/{$second_guid}", ['action' => 'delete', 'csrf_token' => $csrf], $jar);
+post("{$instance}/ap/post/{$first_guid}", ['action' => 'delete', 'csrf_token' => $csrf], $jar);
 expect('private post URL with a session', 200, http('GET', (string) $private['id'], null, [], $jar));
 check(
     'every tab button has an id',
@@ -521,6 +555,43 @@ check(
     'avatar upload field present',
     true,
     str_contains($r[2], 'id="avatar-file"') && str_contains($r[2], 'id="avatar-preview"')
+);
+check(
+    'timeline reply filter present',
+    true,
+    str_contains($r[2], 'id="hide-followed-replies"')
+);
+check(
+    'panel has thread dialog and fresh button',
+    true,
+    str_contains($r[2], 'id="thread-dialog"') && str_contains($r[2], 'id="timeline-fresh"')
+);
+check(
+    'panel has reaction helpers',
+    true,
+    str_contains($r[2], 'function reactionButtons') && str_contains($r[2], 'function openThread')
+);
+check(
+    'panel has moderation, reply target, autocomplete and thread UI',
+    true,
+    str_contains($r[2], 'id="reply-target"')
+    && str_contains($r[2], 'id="suggest-box"')
+    && str_contains($r[2], 'id="thread-blocks"')
+    && str_contains($r[2], 'id="inbox-kind"')
+    && str_contains($r[2], 'function addThreadBlock')
+    && str_contains($r[2], 'function moderationMenu')
+    && str_contains($r[2], 'data-reply-label')
+);
+check(
+    'panel has drafts, media tab and lightbox UI',
+    true,
+    str_contains($r[2], 'id="drafts-dialog"')
+    && str_contains($r[2], 'id="tab-media"')
+    && str_contains($r[2], 'id="lightbox-dialog"')
+    && str_contains($r[2], 'function queueDraftSave')
+    && str_contains($r[2], 'function loadMedia')
+    && str_contains($r[2], 'audio/mpeg')
+    && str_contains($r[2], 'data-edit-attachment')
 );
 
 $node = trim((string) @shell_exec('command -v node 2>/dev/null'));
@@ -710,16 +781,20 @@ check('non-image upload rejected', 400, $r[0]);
 
 expect('session post without csrf', 403, post("{$instance}/ap/post", ['content' => 'nope'], $jar));
 $r = expect('session post with csrf', 200, post("{$instance}/ap/post", [
-    'content' => 'from panel',
+    'content' => 'from panel #foto',
     'attachment' => $media['url'],
     'attachment_description' => 'a pixel',
     'csrf_token' => $csrf,
 ], $jar));
 $second = json_body($r);
-check('panel post created', '<p>from panel</p>', $second['object']['content'] ?? null);
+check('panel post created', true, str_contains((string) ($second['object']['content'] ?? ''), 'from panel'));
 check('post has attachment', $media['url'], $second['object']['attachment'][0]['url'] ?? null);
 check('attachment has alt text', 'a pixel', $second['object']['attachment'][0]['name'] ?? null);
 check('attachment media type', 'image/png', $second['object']['attachment'][0]['mediaType'] ?? null);
+
+$r = expect('tag page with attachment', 200, http('GET', "{$instance}/tags/foto"));
+check('tag page renders image attachment', true, str_contains($r[2], 'class="attachment attachment-image"'));
+check('tag page keeps attachment alt text', true, str_contains($r[2], 'alt="a pixel"'));
 
 $r = http('GET', $media['url']);
 check('media served', 200, $r[0]);
@@ -746,6 +821,16 @@ $r = expect('post with two attachments', 200, post("{$instance}/ap/post", [
 ], $jar));
 $multi = json_body($r);
 check('two attachments stored', 2, count($multi['object']['attachment'] ?? []));
+$r = expect('panel post list', 200, http('GET', "{$instance}/ap/post", null, [], $jar));
+$listed = null;
+foreach (json_body($r) as $row) {
+    if (($row['guid'] ?? null) === basename((string) ($multi['object']['id'] ?? ''))) {
+        $listed = $row;
+    }
+}
+check('panel list exposes normalized attachments', 2, count($listed['attachments'] ?? []));
+check('panel list attachment name', 'first alt', $listed['attachments'][0]['name'] ?? null);
+check('panel list attachment media type', 'image/png', $listed['attachments'][0]['mediaType'] ?? null);
 check('first alt text', 'first alt', $multi['object']['attachment'][0]['name'] ?? null);
 check('second alt text', 'second alt', $multi['object']['attachment'][1]['name'] ?? null);
 
@@ -835,6 +920,111 @@ expect('deleted post is gone', 404, http('GET', "{$instance}/ap/post/{$guid}"));
 expect('logout', 302, http('GET', "{$instance}/sufi/?logout=1", null, [], $jar));
 $r = expect('panel after logout', 200, http('GET', "{$instance}/sufi/", null, [], $jar));
 check('login form again', true, str_contains($r[2], 'name="password"'));
+
+// ── drafts, media upload, attachment edit and media library ──────────────────
+
+section('Drafts, audio/video upload, attachment editing and media library');
+
+$draftData = [
+    'content' => 'draft body',
+    'visibility' => 'unlisted',
+    'cw' => 'cw text',
+    'reply_to' => 'https://example.social/notes/1',
+    'blocks' => ['second part'],
+    'attachments' => [['url' => 'https://example.social/media/x.png', 'description' => 'alt', 'mediaType' => 'image/png']],
+];
+$r = expect('saving draft', 200, post("{$instance}/ap/drafts", [
+    'password' => 'testpass', 'data' => json_encode($draftData),
+]));
+$draft = json_body($r);
+check('draft id returned', true, (int) ($draft['id'] ?? 0) > 0);
+$draftId = (int) ($draft['id'] ?? 0);
+$r = expect('drafts list', 200, http(
+    'GET',
+    "{$instance}/ap/drafts",
+    json_encode(['password' => 'testpass']),
+    ['Content-Type: application/json']
+));
+$draftList = json_body($r)['drafts'] ?? [];
+check('draft listed', 'draft body', $draftList[0]['preview'] ?? null);
+check('draft blocks counted', 1, (int) ($draftList[0]['blocks'] ?? 0));
+$draftData['content'] = 'draft updated';
+$r = expect('updating draft', 200, post("{$instance}/ap/drafts", [
+    'password' => 'testpass', 'id' => $draftId, 'data' => json_encode($draftData),
+]));
+$r = expect('draft update list', 200, http('GET', "{$instance}/ap/drafts", json_encode(['password' => 'testpass']), ['Content-Type: application/json']));
+check('draft content updated', 'draft updated', json_body($r)['drafts'][0]['preview'] ?? null);
+expect('invalid draft rejected', 400, post("{$instance}/ap/drafts", ['password' => 'testpass', 'data' => 'not-json']));
+expect('delete draft', 200, post("{$instance}/ap/drafts", ['password' => 'testpass', 'action' => 'delete', 'id' => $draftId]));
+$r = expect('minimal draft save', 200, post("{$instance}/ap/drafts", ['password' => 'testpass', 'data' => json_encode(['content' => 'minimal']) ]));
+$minId = (int) (json_body($r)['id'] ?? 0);
+$r = expect('minimal draft list', 200, http('GET', "{$instance}/ap/drafts", json_encode(['password' => 'testpass']), ['Content-Type: application/json']));
+check('draft defaults visibility public', 'public', json_body($r)['drafts'][0]['data']['visibility'] ?? null);
+post("{$instance}/ap/drafts", ['password' => 'testpass', 'action' => 'delete', 'id' => $minId]);
+expect('drafts unauth', 401, http('GET', "{$instance}/ap/drafts"));
+
+$png = png_bytes(2, 2);
+[$body, $type] = multipart(['password' => 'testpass'], 'pixel.png', 'image/png', $png);
+$r = expect('image upload for media tests', 200, http('POST', "{$instance}/ap/upload", $body, [$type]));
+$imgMedia = json_body($r);
+[$body, $type] = multipart(['password' => 'testpass'], 'tone.wav', 'audio/wav', wav_bytes());
+$r = expect('wav upload', 200, http('POST', "{$instance}/ap/upload", $body, [$type]));
+$wavMedia = json_body($r);
+check('wav upload media type', 'audio/wav', $wavMedia['mediaType'] ?? null);
+check('wav upload has no thumb', true, array_key_exists('thumb', $wavMedia) && $wavMedia['thumb'] === null);
+$r = http('GET', (string) $wavMedia['url']);
+check('wav served', 200, $r[0]);
+check('wav content type', true, str_contains(implode(',', $r[1]['content-type'] ?? []), 'audio/wav'));
+[$body, $type] = multipart(['password' => 'testpass'], 'bad.mp3', 'audio/mpeg', 'not audio');
+$r = http('POST', "{$instance}/ap/upload", $body, [$type]);
+check('fake mp3 rejected', 400, $r[0]);
+
+$r = expect('post with image and audio attachments', 200, post("{$instance}/ap/post", [
+    'password' => 'testpass',
+    'content' => 'media post',
+    'attachments' => json_encode([
+        ['url' => $imgMedia['url'], 'description' => 'old alt'],
+        ['url' => $wavMedia['url'], 'description' => 'tone'],
+    ]),
+]));
+$mediaPost = json_body($r);
+$mediaGuid = basename((string) ($mediaPost['object']['id'] ?? ''));
+$r = expect('edit attachment alt and remove audio', 200, post("{$instance}/ap/post/{$mediaGuid}", [
+    'password' => 'testpass',
+    'action' => 'update',
+    'content' => 'media post edited',
+    'attachments' => json_encode([['url' => $imgMedia['url'], 'description' => 'new alt']]),
+]));
+$edited = json_body($r);
+check('edited attachment alt', 'new alt', $edited['object']['attachment'][0]['name'] ?? null);
+check('edited attachment count', 1, count($edited['object']['attachment'] ?? []));
+expect('edit unknown attachment rejected', 400, post("{$instance}/ap/post/{$mediaGuid}", [
+    'password' => 'testpass', 'action' => 'update', 'content' => 'nope',
+    'attachments' => json_encode([['url' => 'https://example.social/none.png', 'description' => 'x']]),
+]));
+$r = expect('media library', 200, http(
+    'GET',
+    "{$instance}/ap/media-library",
+    json_encode(['password' => 'testpass']),
+    ['Content-Type: application/json']
+));
+$lib = json_body($r)['items'] ?? [];
+$libNames = array_column($lib, 'name');
+check('media library lists image', true, in_array(basename((string) parse_url((string) $imgMedia['url'], PHP_URL_PATH)), $libNames, true));
+check('media library lists audio', true, in_array(basename((string) parse_url((string) $wavMedia['url'], PHP_URL_PATH)), $libNames, true));
+$imgRow = null;
+foreach ($lib as $item) {
+    if (($item['url'] ?? '') === $imgMedia['url']) {
+        $imgRow = $item;
+    }
+}
+check('media library reference count', true, (int) ($imgRow['refs'] ?? 0) >= 1);
+expect('media library unauth', 401, http('GET', "{$instance}/ap/media-library"));
+$r = expect('remove all attachments', 200, post("{$instance}/ap/post/{$mediaGuid}", [
+    'password' => 'testpass', 'action' => 'update', 'content' => 'media post no attachment', 'attachments' => '[]',
+]));
+check('attachments removed from note', false, isset(json_body($r)['object']['attachment']));
+post("{$instance}/ap/post/{$mediaGuid}", ['password' => 'testpass', 'action' => 'delete']);
 
 // ── inbox: forged activities ──────────────────────────────────────────────────
 
@@ -968,6 +1158,7 @@ $auth_body   = json_encode(['password' => 'testpass']);
 
 $r = expect('empty inbox listing', 200, http('GET', "{$instance}/ap/inbox", $auth_body, $auth_header));
 check('inbox response has entries and unread', true, isset(json_body($r)['entries'], json_body($r)['unread']));
+check('inbox response exposes latest_id', true, is_int(json_body($r)['latest_id'] ?? null));
 check(
     'dropped create is not in the inbox',
     false,
@@ -984,15 +1175,33 @@ db(
 $create_timeline = $create_remote;
 $create_timeline['id'] = "{$actorU}#creates/2";
 $create_timeline['object']['id'] = "{$remote}/notes/timeline-1";
+$create_timeline['object']['attachment'] = [
+    ['type' => 'Image', 'mediaType' => 'image/png', 'url' => "{$remote}/media/pic.png", 'name' => 'pic'],
+    ['type' => 'Video', 'mediaType' => 'video/mp4', 'url' => ['href' => "{$remote}/media/clip.mp4"], 'name' => 'clip'],
+    ['type' => 'Document', 'mediaType' => 'audio/mpeg', 'url' => "{$remote}/media/song.mp3", 'name' => 'song'],
+    ['type' => 'Document', 'mediaType' => 'application/pdf', 'url' => "{$remote}/media/doc.pdf", 'name' => 'doc'],
+];
 expect('followed create', 202, sign_post($inbox, $create_timeline, $key, $keyId));
 
 $r = expect('timeline listing', 200, http('GET', "{$instance}/ap/timeline", $auth_body, $auth_header));
 $timeline_page = json_body($r);
 check('timeline response has entries', true, isset($timeline_page['entries']));
+check('timeline response exposes latest_id', true, is_int($timeline_page['latest_id'] ?? null));
+$r = expect('status endpoint', 200, http('GET', "{$instance}/ap/status", $auth_body, $auth_header));
+$status_page = json_body($r);
+check('status exposes unread count', true, is_int($status_page['unread'] ?? null));
+check('status exposes timeline max id', true, is_int($status_page['timeline_max_id'] ?? null));
+check('status exposes inbox max id', true, is_int($status_page['inbox_max_id'] ?? null));
+expect('status without auth', 401, http('GET', "{$instance}/ap/status"));
 $first = $timeline_page['entries'][0] ?? [];
 check('timeline item has readable handle', '@bob@' . $hostport, $first['actor_handle'] ?? null);
 check('timeline item kind is post', 'post', $first['kind'] ?? null);
 check('timeline item has preview', true, str_contains((string) ($first['preview'] ?? ''), 'hello from bob'));
+check('timeline item exposes attachments', 4, count($first['attachments'] ?? []));
+check('timeline image attachment', 'image/png', $first['attachments'][0]['mediaType'] ?? null);
+check('timeline video attachment nested url', "{$remote}/media/clip.mp4", $first['attachments'][1]['url'] ?? null);
+check('timeline audio attachment', 'audio/mpeg', $first['attachments'][2]['mediaType'] ?? null);
+check('timeline document attachment', 'application/pdf', $first['attachments'][3]['mediaType'] ?? null);
 $r = expect('inbox after timeline', 200, http('GET', "{$instance}/ap/inbox", $auth_body, $auth_header));
 check(
     'timeline post stays out of the inbox',
@@ -1036,6 +1245,81 @@ check(
     count(db($db_path, "SELECT * FROM InboxItem WHERE scope = 'inbox' AND object_uri = ?", ["{$remote}/notes/tl-reply-1"]))
 );
 
+// A stranger replying to someone we follow (the @mastodon pattern): kept in
+// the timeline, but the optional filter hides it along with other replies
+// aimed at followed accounts.
+$carolU = "{$remote}/u/carol";
+expect('stranger reply mentioning followed actor', 202, sign_post($inbox, [
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id'       => "{$carolU}#creates/tl-followed-reply",
+    'type'     => 'Create',
+    'actor'    => $carolU,
+    'object'   => [
+        'id'        => "{$remote}/notes/carol-followed-reply",
+        'type'      => 'Note',
+        'content'   => '<p>reply to a followed account</p>',
+        'inReplyTo' => "{$remote}/notes/unknown-parent",
+        'tag'       => [['type' => 'Mention', 'href' => $actorU, 'name' => 'bob']],
+    ],
+], $key, "{$carolU}#main-key"));
+
+$r = expect('timeline with all replies', 200, http('GET', "{$instance}/ap/timeline?limit=10", $auth_body, $auth_header));
+$allText = json_encode(json_body($r)['entries']);
+check('followed-target reply listed by default', true, str_contains($allText, 'reply to a followed account'));
+$r = expect(
+    'timeline hiding followed replies',
+    200,
+    http('GET', "{$instance}/ap/timeline?hide_replies_to_followed=1&limit=10", $auth_body, $auth_header)
+);
+$hidden = json_body($r)['entries'] ?? [];
+$hiddenText = json_encode($hidden);
+check('filter hides followed-target reply', false, str_contains($hiddenText, 'reply to a followed account'));
+check('filter hides thread reply', false, str_contains($hiddenText, 'answering my own post'));
+check('filter keeps ordinary posts', true, str_contains($hiddenText, 'hello from bob'));
+
+// Local reactions: outgoing like/boost/bookmark state on a remote object.
+$react_uri = "{$remote}/notes/timeline-1";
+$react_base = ['password' => 'testpass', 'uri' => $react_uri];
+$r = expect('like remote object', 200, post("{$instance}/ap/react", $react_base + ['action' => 'like']));
+check('like state returned', true, json_body($r)['viewer_liked'] ?? null);
+check('like stored locally', 1, count(db($db_path, "SELECT * FROM LocalAction WHERE kind = 'like' AND object_uri = ?", [$react_uri])));
+check('like has activity id', true, str_contains((string) (db($db_path, "SELECT activity_id FROM LocalAction WHERE kind = 'like' AND object_uri = ?", [$react_uri])[0]['activity_id'] ?? ''), '/ap/activity/'));
+$r = expect('unlike remote object', 200, post("{$instance}/ap/react", $react_base + ['action' => 'unlike']));
+check('unlike state returned', false, json_body($r)['viewer_liked'] ?? true);
+check('like removed locally', 0, count(db($db_path, "SELECT * FROM LocalAction WHERE kind = 'like' AND object_uri = ?", [$react_uri])));
+$r = expect('boost remote object', 200, post("{$instance}/ap/react", $react_base + ['action' => 'boost']));
+check('boost state returned', true, json_body($r)['viewer_boosted'] ?? null);
+check('boost stored locally', 1, count(db($db_path, "SELECT * FROM LocalAction WHERE kind = 'boost' AND object_uri = ?", [$react_uri])));
+$r = expect('unboost remote object', 200, post("{$instance}/ap/react", $react_base + ['action' => 'unboost']));
+check('unboost state returned', false, json_body($r)['viewer_boosted'] ?? true);
+$r = expect('bookmark remote object', 200, post("{$instance}/ap/react", $react_base + ['action' => 'bookmark']));
+check('bookmark state returned', true, json_body($r)['viewer_bookmarked'] ?? null);
+$r = expect('unbookmark remote object', 200, post("{$instance}/ap/react", $react_base + ['action' => 'unbookmark']));
+check('unbookmark state returned', false, json_body($r)['viewer_bookmarked'] ?? true);
+expect('reaction on local object rejected', 400, post("{$instance}/ap/react", [
+    'password' => 'testpass', 'uri' => $second['object']['id'], 'action' => 'like',
+]));
+expect('unsupported reaction rejected', 400, post("{$instance}/ap/react", $react_base + ['action' => 'dance']));
+$r = expect('timeline with bookmark state', 200, post("{$instance}/ap/react", $react_base + ['action' => 'bookmark']));
+$r = expect('timeline viewer state', 200, http('GET', "{$instance}/ap/timeline?limit=20", $auth_body, $auth_header));
+$seeded = null;
+foreach (json_body($r)['entries'] ?? [] as $e) {
+    if (($e['object_uri'] ?? '') === $react_uri) {
+        $seeded = $e;
+    }
+}
+check('timeline exposes viewer bookmark', true, $seeded['viewer_bookmarked'] ?? null);
+check('timeline exposes viewer like false', false, $seeded['viewer_liked'] ?? true);
+expect('bookmark cleanup', 200, post("{$instance}/ap/react", $react_base + ['action' => 'unbookmark']));
+
+// Suggest endpoint for mentions and hashtags.
+$r = expect('suggest accounts', 200, http('GET', "{$instance}/ap/suggest?q=" . urlencode('@bob'), $auth_body, $auth_header));
+$suggested = json_body($r);
+check('suggest finds bob', '@bob@' . $hostport, $suggested['accounts'][0]['handle'] ?? null);
+$r = expect('suggest tags', 200, http('GET', "{$instance}/ap/suggest?q=" . urlencode('#fot'), $auth_body, $auth_header));
+check('suggest finds posted tag', true, in_array('#foto', json_body($r)['tags'] ?? [], true));
+expect('suggest without auth', 401, http('GET', "{$instance}/ap/suggest?q=" . urlencode('@bob')));
+
 // Classification: reply, mention, boost, like.
 $reply_create = [
     '@context' => 'https://www.w3.org/ns/activitystreams',
@@ -1050,6 +1334,27 @@ $reply_create = [
     ],
 ];
 expect('signed reply', 202, sign_post($inbox, $reply_create, $key, $keyId));
+
+// Thread view: remote focus with its ancestor, and a local post with a reply.
+$r = expect(
+    'remote thread endpoint',
+    200,
+    http('GET', "{$instance}/ap/thread?uri=" . urlencode("{$remote}/notes/tl-reply-1"), $auth_body, $auth_header)
+);
+$thread = json_body($r);
+check('thread focus is the reply', "{$remote}/notes/tl-reply-1", $thread['focus']['object_uri'] ?? null);
+check('thread exposes ancestor', true, str_contains((string) ($thread['ancestors'][0]['preview'] ?? ''), 'hello from bob'));
+check('thread reply has no children', 0, count($thread['replies'] ?? []));
+$r = expect(
+    'local thread endpoint',
+    200,
+    http('GET', "{$instance}/ap/thread?uri=" . urlencode($second['object']['id']), $auth_body, $auth_header)
+);
+$localThread = json_body($r);
+check('local thread focus is the post', $second['object']['id'], $localThread['focus']['object_uri'] ?? null);
+check('local thread shows the reply', true, str_contains(json_encode($localThread['replies'] ?? []), 'nice post'));
+expect('thread without auth', 401, http('GET', "{$instance}/ap/thread?uri=" . urlencode($second['object']['id'])));
+expect('thread with bad uri', 400, http('GET', "{$instance}/ap/thread?uri=nope", $auth_body, $auth_header));
 
 $mention_create = [
     '@context' => 'https://www.w3.org/ns/activitystreams',
@@ -1074,7 +1379,57 @@ $announce = [
 ];
 expect('signed Announce', 202, sign_post($inbox, $announce, $key, $keyId));
 
+// A remote Announce with a bare object URL fetches and embeds the boosted note.
+expect('remote Announce', 202, sign_post($inbox, [
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id'       => "{$actorU}#announces/boosted-1",
+    'type'     => 'Announce',
+    'actor'    => $actorU,
+    'object'   => "{$remote}/notes/boosted-1",
+], $key, $keyId));
+$r = expect('timeline with resolved boost', 200, http('GET', "{$instance}/ap/timeline?limit=20", $auth_body, $auth_header));
+$boost_entry = null;
+foreach (json_body($r)['entries'] ?? [] as $e) {
+    if (($e['kind'] ?? '') === 'boost' && str_contains((string) ($e['preview'] ?? ''), 'boosted post body')) {
+        $boost_entry = $e;
+    }
+}
+check('boost shows boosted content', true, $boost_entry !== null);
+check('boost exposes boosted author', '@bob@' . $hostport, $boost_entry['boosted_author'] ?? null);
+check('boost exposes boosted attachments', 1, count($boost_entry['attachments'] ?? []));
+check('boost attachment name', 'boosted pic', $boost_entry['attachments'][0]['name'] ?? null);
+
+// First installs stored Announce URLs; the backfill script resolves them.
+$backfill_data = json_encode([
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id'       => "{$actorU}#announces/backfill-1",
+    'type'     => 'Announce',
+    'actor'    => $actorU,
+    'object'   => "{$remote}/notes/backfill-1",
+]);
+db($db_path, "INSERT INTO InboxItem (type, actor_uri, actor_handle, object_uri, data, scope) VALUES ('Announce', ?, ?, ?, ?, 'timeline')", [
+    $actorU, '@bob@' . $hostport, "{$remote}/notes/backfill-1", $backfill_data,
+]);
+$backfill_out = [];
+$backfill_code = 0;
+exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root_dir . '/scripts/ops/backfill-boosts.php') . ' 2>&1', $backfill_out, $backfill_code);
+check('boost backfill exits cleanly', 0, $backfill_code);
+$backfill_row = db($db_path, "SELECT data FROM InboxItem WHERE object_uri = ?", ["{$remote}/notes/backfill-1"])[0]['data'] ?? '';
+check('boost backfill embeds content', true, str_contains((string) $backfill_row, 'backfilled post body'));
+check('boost backfill keeps attachments', true, str_contains((string) $backfill_row, 'backfilled pic'));
+
 $r = expect('inbox after interactions', 200, http('GET', "{$instance}/ap/inbox?limit=10", $auth_body, $auth_header));
+$r_like = expect('inbox filter likes', 200, http('GET', "{$instance}/ap/inbox?limit=20&kind=like", $auth_body, $auth_header));
+$likeKinds = [];
+foreach (json_body($r_like)['entries'] as $entry) {
+    if ($entry['type'] === 'item') {
+        $likeKinds[] = $entry['item']['kind'];
+    }
+}
+check('kind filter keeps only likes', ['like'], array_values(array_unique($likeKinds)));
+$r_mention = expect('inbox filter mentions', 200, http('GET', "{$instance}/ap/inbox?limit=20&kind=mention", $auth_body, $auth_header));
+check('kind filter mention present', true, str_contains(json_encode(json_body($r_mention)['entries']), '"kind":"mention"'));
+check('kind filter hides other kinds', false, str_contains(json_encode(json_body($r_mention)['entries']), '"kind":"like"'));
 $kinds = [];
 $folded = null;
 foreach (json_body($r)['entries'] as $entry) {
@@ -1583,6 +1938,69 @@ expect('unblock actor', 200, post("{$instance}/ap/action", ['user' => $actorU, '
 check('block removed', 0, count(db($db_path, 'SELECT * FROM Block')));
 check('Undo(Block) delivered', true, str_contains((string) file_get_contents($rlog), '"object":{"type":"Block"'));
 
+section('Moderation');
+
+$modUri = 'https://muted.example/u/x';
+$modObject = 'https://muted.example/notes/1';
+$modData = json_encode([
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id' => "{$modUri}#creates/1",
+    'type' => 'Create',
+    'actor' => $modUri,
+    'object' => [
+        'id' => $modObject, 'type' => 'Note', 'attributedTo' => $modUri,
+        'content' => '<p>muted post content</p>',
+    ],
+]);
+db($db_path, "INSERT INTO InboxItem (type, actor_uri, actor_handle, object_uri, data, scope) VALUES ('Create', ?, '@x@muted.example', ?, ?, 'timeline')", [
+    $modUri, $modObject, $modData,
+]);
+$r = expect('timeline before mute', 200, http('GET', "{$instance}/ap/timeline?limit=100", $auth_body, $auth_header));
+check('muted post visible before mute', true, str_contains($r[2], 'muted post content'));
+$r = expect('mute actor', 200, post("{$instance}/ap/moderation", [
+    'password' => 'testpass', 'action' => 'mute', 'actor_uri' => $modUri, 'actor_handle' => '@x@muted.example',
+]));
+$r = expect('timeline after mute', 200, http('GET', "{$instance}/ap/timeline?limit=100", $auth_body, $auth_header));
+check('muted post hidden', false, str_contains($r[2], 'muted post content'));
+$r = expect('moderation listing', 200, http('GET', "{$instance}/ap/moderation", $auth_body, $auth_header));
+check('muted actor listed', $modUri, json_body($r)['mutes'][0]['actor_uri'] ?? null);
+post("{$instance}/ap/moderation", ['password' => 'testpass', 'action' => 'unmute', 'actor_uri' => $modUri]);
+$r = expect('timeline after unmute', 200, http('GET', "{$instance}/ap/timeline?limit=100", $auth_body, $auth_header));
+check('unmuted post visible again', true, str_contains($r[2], 'muted post content'));
+
+post("{$instance}/ap/moderation", ['password' => 'testpass', 'action' => 'domain_mute', 'domain' => 'muted.example']);
+$r = expect('timeline after domain mute', 200, http('GET', "{$instance}/ap/timeline?limit=100", $auth_body, $auth_header));
+check('domain-muted post hidden', false, str_contains($r[2], 'muted post content'));
+post("{$instance}/ap/moderation", ['password' => 'testpass', 'action' => 'domain_unmute', 'domain' => 'muted.example']);
+
+$badActor = 'https://bad.example/u/y';
+$badObject = 'https://bad.example/notes/9';
+db($db_path, "INSERT INTO Following (actor_uri, inbox, data) VALUES (?, ?, '{}')", [$badActor, 'https://bad.example/inbox']);
+post("{$instance}/ap/moderation", ['password' => 'testpass', 'action' => 'domain_block', 'domain' => 'bad.example']);
+check('domain block clears follows', 0, count(db($db_path, 'SELECT * FROM Following WHERE actor_uri = ?', [$badActor])));
+$badCreate = [
+    '@context' => 'https://www.w3.org/ns/activitystreams',
+    'id' => "{$badActor}#creates/1",
+    'type' => 'Create',
+    'actor' => $badActor,
+    'object' => ['id' => $badObject, 'type' => 'Note', 'content' => '<p>blocked domain</p>'],
+];
+expect('blocked domain dropped before verification', 202, sign_post($inbox, $badCreate, $key, $keyId));
+check('blocked domain activity not stored', 0, count(db($db_path, 'SELECT * FROM InboxItem WHERE object_uri = ?', [$badObject])));
+post("{$instance}/ap/moderation", ['password' => 'testpass', 'action' => 'domain_unblock', 'domain' => 'bad.example']);
+
+$modActor = "{$remote}/u/modtest";
+db($db_path, "INSERT INTO Following (actor_uri, inbox, data) VALUES (?, ?, '{}')", [$modActor, "{$remote}/inbox"]);
+expect('moderation block actor', 200, post("{$instance}/ap/moderation", [
+    'password' => 'testpass', 'action' => 'block', 'actor_uri' => $modActor,
+]));
+check('moderation block stored', 1, count(db($db_path, 'SELECT * FROM Block WHERE actor_uri = ?', [$modActor])));
+check('moderation block clears following', 0, count(db($db_path, 'SELECT * FROM Following WHERE actor_uri = ?', [$modActor])));
+post("{$instance}/ap/moderation", ['password' => 'testpass', 'action' => 'unblock', 'actor_uri' => $modActor]);
+check('moderation unblock removes block', 0, count(db($db_path, 'SELECT * FROM Block WHERE actor_uri = ?', [$modActor])));
+db($db_path, "DELETE FROM InboxItem WHERE object_uri = ?", [$modObject]);
+expect('moderation without auth', 401, http('GET', "{$instance}/ap/moderation"));
+
 section('Account deletion');
 
 $follow3 = $follow;
@@ -1856,15 +2274,21 @@ check('prefixed webfinger aliases', ["{$prefix}/sufi/ap/actor"], json_body($r)['
 
 expect('prefix boundary', 404, http('GET', "{$prefix}/sufi2/ap/actor"));
 
+$r = expect('prefixed profile', 200, http('GET', "{$prefix}/sufi/@alice"));
+check(
+    'prefixed owner login uses panel_url',
+    true,
+    str_contains($r[2], 'href="' . "{$prefix}/sufi/sufi/panel/" . '"')
+);
 $jar = '';
-$r = expect('prefixed panel', 200, http('GET', "{$prefix}/sufi/sufi/", null, [], $jar));
+$r = expect('prefixed panel', 200, http('GET', "{$prefix}/sufi/sufi/panel/", null, [], $jar));
 check('prefixed login form', true, str_contains($r[2], 'name="password"'));
 $login_csrf = form_token($r[2]);
 
-$r = expect('prefixed login', 302, post("{$prefix}/sufi/sufi/", ['password' => 'testpass', 'csrf_token' => $login_csrf], $jar));
-check('prefixed login redirect', "{$prefix}/sufi/sufi/", $r[1]['location'][0] ?? null);
+$r = expect('prefixed login', 302, post("{$prefix}/sufi/sufi/panel/", ['password' => 'testpass', 'csrf_token' => $login_csrf], $jar));
+check('prefixed login redirect', "{$prefix}/sufi/sufi/panel/", $r[1]['location'][0] ?? null);
 
-$r = expect('prefixed panel with session', 200, http('GET', "{$prefix}/sufi/sufi/", null, [], $jar));
+$r = expect('prefixed panel with session', 200, http('GET', "{$prefix}/sufi/sufi/panel/", null, [], $jar));
 check('prefixed panel BASE', true, str_contains($r[2], 'const BASE = ' . json_encode($prefix . '/sufi')));
 $csrf = token($r[2]);
 $r = expect('prefixed post', 200, post("{$prefix}/sufi/ap/post", ['content' => 'prefixed', 'csrf_token' => $csrf], $jar));
@@ -1931,7 +2355,7 @@ check('follower page size respected', (int) ceil($total / 2), $pages);
 section('Maintenance');
 
 $schema = db($db_path, 'PRAGMA user_version');
-check('schema version', 6, (int) ($schema[0]['user_version'] ?? 0));
+check('schema version', 9, (int) ($schema[0]['user_version'] ?? 0));
 $columns = array_column(db($db_path, 'PRAGMA table_info(InboxItem)'), 'name');
 check('inbox read column exists', true, in_array('is_read', $columns, true));
 check(

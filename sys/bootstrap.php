@@ -34,6 +34,7 @@ $collection_page_size ??= 40;
 // Post limits.
 $max_post_chars   ??= 500;
 $max_upload_bytes ??= 5 * 1024 * 1024;
+$max_media_bytes  ??= 10 * 1024 * 1024;
 
 // Images above this many pixels are rejected; larger dimensions are downscaled
 // (requires GD; without it the image is stored as-is).

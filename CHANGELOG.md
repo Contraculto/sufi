@@ -4,6 +4,54 @@ All notable changes to SUFI. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-30
+
+### Added
+
+- Panel social interactions: outgoing like/unlike and boost/unboost (signed
+  Like/Announce/Undo through the delivery queue), local bookmark/unbookmark,
+  and viewer state (`viewer_liked`, `viewer_boosted`, `viewer_bookmarked`) on
+  timeline and inbox entries.
+- Thread view: `GET /ap/thread?uri=...` returns focus, ancestors and stored
+  replies; the panel opens it in a dialog with reply/reaction actions.
+- Live refresh: `GET /ap/status` returns unread count and latest inbox/timeline
+  ids; the panel polls every 20 s and shows a `new posts` button plus explicit
+  refresh controls.
+- Moderation: account mutes, domain mutes and domain blocks
+  (`/ap/moderation`), card `more` menu, and a People moderation box. Domain
+  blocks drop matching inbox activities before signature verification and clear
+  follows from that domain.
+- Inbox notification filter (`?kind=mention|reply|like|boost|post`), visible
+  reply target chip (`replying to @handle · excerpt`), mention/hashtag
+  autocomplete (`GET /ap/suggest`), and a thread composer (`add post`).
+- Composer drafts: schema v9 `Draft` table, `GET/POST /ap/drafts`, autosave and
+  a drafts dialog to load/delete drafts.
+- Audio and video upload: MP3/OGG/WAV/M4A/MP4/WebM with MIME/extension
+  validation and `$max_media_bytes` (10 MiB default; no transcoding), plus
+  attachment editing (alt text and removal) after publishing via
+  `POST /ap/post/{guid}`.
+- Media library: `GET /ap/media-library`, panel `media` tab with size/type/refs,
+  reuse in composer, and a lightbox dialog.
+- Boosts: incoming Announce with a bare object URL resolves and embeds the
+  boosted note (content, attachments, author) once; `scripts/ops/backfill-boosts.php`
+  backfills older rows.
+- Attachments render by kind everywhere: images inline, video/audio native
+  players, other files as links. Single fixed light theme replaces the
+  light/dark palettes; media-src added to CSP.
+
+### Changed
+
+- Schema v7 `LocalAction`, v8 `Mute`/`DomainRule`, v9 `Draft` migrate
+  automatically on the first request.
+- `scripts/test.sh` checks PHP files with `find` (works from release archives)
+  and PHPStan/PHPCS run in public CI with explicit `fileinfo`.
+
+### Fixed
+
+- Boost cards show the boosted post content and attachments instead of an
+  empty shell.
+- `scripts/ops/prune.php` and media deletion cover audio/video uploads.
+
 ## [1.1.0] — 2026-12-28
 
 ### Added

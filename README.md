@@ -2,7 +2,7 @@
 
 A minimal, no-framework PHP ActivityPub server for one user. Drop it on any shared PHP host alongside an existing website. No Composer, no build step, no database server.
 
-Current version: **1.1.0**. See [CHANGELOG.md](CHANGELOG.md) for what changed.
+Current version: **1.2.0**. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ---
 
@@ -53,8 +53,8 @@ Remote server looks you up:
 Outgoing activities (posts, Accepts, Blocks, Undos) are written to a `Delivery`
 table and sent *after* the response is flushed, so a slow follower never delays
 your request. Failures are retried with backoff (1m, 5m, 15m, 1h, then every 6h)
-by `scripts/ops/deliver.php`, which should run every minute from cron — the
-deploy's post-deploy step installs that entry. After 10 failed attempts the activity is
+by `scripts/ops/deliver.php`, which should run every minute from cron. The
+deploy installs that entry. After 10 failed attempts the activity is
 dropped and written to `sys/logs/security.log`.
 
 ### File structure
@@ -86,6 +86,7 @@ scripts/
   ops/restore.sh   restore a backup (verified, --yes required)
   ops/prune.php    prunes old inbox items and dedupe keys, removes orphaned uploads
   ops/backfill.php fills actor handles on old inbox rows
+  ops/backfill-boosts.php fills boosted note content on old Announce rows
   ops/reclassify.php  recompute inbox/timeline scope for stored items
 templates/
   actor.php        builds Actor JSON
@@ -116,9 +117,13 @@ deploy/
 | `Follower` | Everyone following you (actor URI + their inbox URL) |
 | `Following` | Everyone you follow |
 | `Post` | Your notes/posts |
-| `Like` | Objects you have liked |
+| `Like` | Incoming likes on your posts |
+| `LocalAction` | Outgoing local state: `like`, `boost` and `bookmark` per remote object URI, plus the Like/Announce activity id and target inbox for Undo |
+| `Draft` | Composer drafts (`data` JSON with content, visibility, CW, reply target, thread blocks and attachments) |
 | `InboxItem` | Received activities. `scope = 'inbox'` means it was aimed at you (mention, reply to your post, like or boost of your post); `scope = 'timeline'` means it came from someone you follow. `parent_uri` holds the `inReplyTo` target |
 | `Block` | Actors you blocked (enforced in the inbox) |
+| `Mute` | Actors muted locally: their rows stay stored but are hidden from timeline/inbox/threads |
+| `DomainRule` | Domain rules (`mute` hides rows, `block` drops inbox traffic and clears follows from that domain) |
 | `Delivery` | Queued outgoing activities and retry state |
 
 ---
@@ -127,7 +132,7 @@ deploy/
 
 ### 1. Prerequisites
 
-- PHP 8.1+ with `pdo_sqlite` and `mbstring` extensions (`openssl` is built into PHP on Debian/Ubuntu; `gd` is optional for image resizing and thumbnails)
+- PHP 8.1+ with `pdo_sqlite`, `mbstring` and `fileinfo` extensions (`openssl` is built into PHP on Debian/Ubuntu; `gd` is optional for image resizing and thumbnails)
 - Apache with `mod_rewrite` enabled, or Nginx with PHP-FPM
 - HTTPS (required by ActivityPub — other servers will reject unsigned HTTP requests)
 
@@ -213,6 +218,7 @@ $allow_private_fetch = false;  // keep false: only https + public IPs are fetche
 $outbox_page_size    = 20;     // posts per /ap/outbox page
 $max_post_chars      = 500;
 $max_upload_bytes    = 5242880;
+$max_media_bytes     = 10485760;  // audio/video upload cap
 $max_image_pixels    = 40000000;  // reject decompression bombs
 $max_image_dimension = 2560;      // downscale larger images (needs GD)
 $thumb_max_dimension = 320;       // panel previews (needs GD)
@@ -370,8 +376,8 @@ upload the files listed in `scripts/manifest.sh` (`SYS_FILES` and `OPS_FILES`
 plus `index.php`, `.htaccess`, `templates/`, `fonts/`) and leave `sys/config.php`
 and `sys/private.pem` alone on the server.
 
-Schema changes (including schema version 6 `InboxSeen` from 1.0.1) run
-automatically on the first request after an upgrade.
+Schema changes (v7–v9 tables and older migrations) run automatically on the
+first request after an upgrade.
 
 **Upgrading with `git pull` or `git checkout` from 1.0.x:** in 1.0.x `sys/config.php`
 was tracked in git and you edited it in place. In 1.1.0 it is removed from git and
@@ -381,7 +387,7 @@ to the release, then put it back (it is now untracked and ignored):
 
 ```bash
 cp sys/config.php /tmp/sufi-config-backup.php
-git checkout v1.1.0   # or git pull for the main branch
+git checkout v1.2.0   # or git pull for the main branch
 cp /tmp/sufi-config-backup.php sys/config.php
 rm /tmp/sufi-config-backup.php
 ```
@@ -413,7 +419,7 @@ SUFI has a simple HTTP API for creating content and managing social connections.
 
 Two methods are supported:
 
-1. **Session cookie** — log in through the panel at `/sufi/` and use the returned cookie for all requests. This is what the web panel uses.
+1. **Session cookie**: log in through the panel at `$panel_url` (default `/sufi/`) and use the returned cookie for all requests. This is what the web panel uses.
 2. **Password in request body** — include `password=your-secret` in POST form data or JSON for write endpoints.
 
 Read-only panel endpoints (`GET /ap/post`, `GET /ap/inbox`, `GET /ap/timeline`, `GET /ap/people`) accept either method. Public ActivityPub endpoints (`/ap/actor`, `/ap/outbox`, public `/ap/post/{guid}`) need no authentication.
@@ -518,7 +524,7 @@ name=Rodrigo&summary=mostly+humano&icon=https://example.com/me.jpg
 Name, bio and avatar are stored in the `Actor` row. Config only seeds them on
 first creation, so the panel (or this endpoint) is the way to change them later.
 
-### Uploading images
+### Uploading images, audio and video
 
 ```
 POST /ap/upload
@@ -540,14 +546,37 @@ curl -X POST https://example.com/ap/post \
 ```
 
 The older single `attachment` + `attachment_description` fields still work.
-JPEG/PNG/GIF/WebP only, limited by `$max_upload_bytes`. Images above
-`$max_image_pixels` are rejected before decoding; longer sides above
-`$max_image_dimension` are downscaled when the GD extension is available (GIFs
-are left alone so animation survives), EXIF orientation is applied to JPEGs, and
-a `$thumb_max_dimension` preview is generated for the panel (the upload response
-returns it as `thumb`). Uploaded files are deleted when the post
-that used them is deleted; files that never made it into a post are removed by
-the daily prune once they are a day old.
+Images are JPEG/PNG/GIF/WebP, limited by `$max_upload_bytes` (5 MiB default);
+audio/video is MP3/OGG/WAV/M4A/MP4/WebM, limited by `$max_media_bytes` (10 MiB
+default, adjust `client_max_body_size` in nginx if you raise it). Audio/video is
+validated by MIME and extension and stored as-is, with no ffmpeg or transcoding.
+Images above `$max_image_pixels` are rejected before decoding; longer sides
+above `$max_image_dimension` are downscaled when the GD extension is available
+(GIFs are left alone so animation survives), EXIF orientation is applied to
+JPEGs, and a `$thumb_max_dimension` preview is generated for the panel (the
+upload response returns it as `thumb`; audio/video return `null`). Uploaded
+files are deleted when the post that used them is deleted; files that never made
+it into a post are removed by the daily prune once they are a day old. The panel
+and public pages display attachments by kind: images inline, video and audio in
+native players, and any other file as an open link.
+
+`POST /ap/post/{guid}` with `action=update` accepts an optional `attachments`
+JSON list of `{url, description}` to change alt text and remove/reorder existing
+attachments (or include a new local upload URL).
+
+### Drafts and media library
+
+```
+GET  /ap/drafts
+POST /ap/drafts            action=save&id=0&data=<json> | action=delete&id=1
+GET  /ap/media-library
+```
+
+Drafts hold compose text, visibility, CW, reply target, thread blocks and
+attachments; the panel autosaves after edits and lists/loads/deletes them from
+the `drafts` button. `GET /ap/media-library` lists uploaded files with
+`mediaType`, `size`, `mtime` and reference count; the panel `media` tab shows
+them, lets you reuse a file in the composer and opens a lightbox dialog.
 
 ### Inbox
 
@@ -663,7 +692,10 @@ Cookie: PHPSESSID=...
 
 The home timeline: posts, replies and boosts from the accounts you follow,
 newest first. Entries are flat — each one carries its own `preview` — and a
-reply also carries `parent` with whatever context is local:
+reply also carries `parent` with whatever context is local. Pass
+`hide_replies_to_followed=1` to drop replies aimed at followed accounts before
+pagination; the panel's timeline enables that filter by default and remembers
+the checkbox:
 
 ```json
 {
@@ -687,8 +719,62 @@ of your posts, to `{ "local": false, "host": ..., "preview": ... }` when the
 post being answered is one we already hold, and to just the host otherwise.
 No outbound fetch happens to build it.
 
+Announce entries resolve their bare object URL once on arrival with the normal
+fetch guard and store the boosted note inline, so `preview`,
+`attachments`, and `boosted_author` describe the boosted post instead of an
+empty shell. For older rows run `php scripts/ops/backfill-boosts.php` once;
+unreachable objects are skipped and left for a later retry.
+
 Rows in the timeline are not unread and are not counted by the inbox badge.
 `POST /ap/inbox/delete` with an item id hides a timeline entry as well.
+
+The timeline response also includes `latest_id` (newest stored timeline row) for
+the panel poller.
+
+### Reactions, threads and live status
+
+```
+POST /ap/react
+uri=https://remote.example/notes/1&action=like|unlike|boost|unboost|bookmark|unbookmark
+Cookie: PHPSESSID=...
+
+GET /ap/thread?uri=https://remote.example/notes/1
+GET /ap/status
+```
+
+`/ap/react` stores local `LocalAction` state for a remote object. `like` and
+`boost` send signed Like/Announce activities through the normal delivery queue
+(Undo removes them); `bookmark` stays local. The response rounds-trip the three
+state flags (`viewer_liked`, `viewer_boosted`, `viewer_bookmarked`), which are
+also attached to every timeline/inbox item.
+
+`/ap/thread` returns `{ focus, ancestors, replies }` built from stored local
+posts and inbox rows; missing remote ancestors are fetched once with the normal
+SSRF guard and cache. `/ap/status` returns `{ unread, timeline_max_id,
+inbox_max_id }` for the panel's 20-second poll and refresh indicator.
+
+The panel timeline and inbox expose reply, like, boost, save (bookmark), thread,
+hide and open on remote cards. Thread opens a native dialog with ancestors,
+focus and stored replies, where the same reactions work.
+
+### Moderation, inbox filters and composer help
+
+`POST /ap/moderation` accepts `mute` / `unmute` (`actor_uri`,
+`actor_handle`), `block` / `unblock` (`actor_uri`), and `domain_mute` /
+`domain_unmute` / `domain_block` / `domain_unblock` (`domain`). Muted accounts
+and domain mutes are filtered server-side before pagination; domain blocks
+also drop matching inbox activities before signature verification and remove
+follows from that domain. The panel keeps the same actions in a `more` menu on
+each card and in the People tab moderation box.
+
+`GET /ap/inbox?kind=mention|reply|like|boost|post|other` filters notifications
+before grouping; the inbox toolbar exposes the same filter plus refresh.
+
+The composer shows a visible reply target chip with a cancel button, suggests
+handles and stored hashtags as you type (`GET /ap/suggest?q=@...|#...`) and
+builds a thread with `add post`: each block is posted in sequence with
+`in_reply_to` set to the previous Note id, sharing visibility and content
+warning. Images attach to the first block.
 
 ### Followers and following
 
@@ -764,7 +850,14 @@ These are called automatically by other fediverse servers. You don't call them d
 | `GET` | `/ap/followers` | Paginated collection of actor URIs following you |
 | `GET` | `/ap/following` | Paginated collection of actor URIs you follow |
 | `GET` | `/ap/likes` | Objects you have liked |
+| `GET` | `/ap/thread?uri=...` | Panel thread payload: focus, ancestors and stored replies |
+| `GET` | `/ap/status` | Panel unread count and newest inbox/timeline ids for polling |
+| `POST` | `/ap/react` | Panel like/unlike, boost/unboost and bookmark/unbookmark on a remote object |
 | `GET` | `/ap/post/{guid}` | A single Note object (public/unlisted; `private` requires a panel session) |
+| `/ap/moderation` | `GET` lists account mutes and domain rules; `POST` mutes/blocks actors or domains |
+| `/ap/suggest?q=...` | Panel autocomplete for account handles and stored hashtags |
+| `/ap/drafts` | `GET` lists drafts; `POST` saves (`action=save`) or deletes (`action=delete`) composer drafts |
+| `/ap/media-library` | `GET` lists uploaded images/audio/video with size, date and reference count |
 | `GET` | `/ap/media/{file}` | Uploaded images referenced by posts |
 | `GET` | `/ap/nodeinfo` | NodeInfo 2.1 document (software, post count) |
 | `GET` | `/.well-known/nodeinfo` | Discovery link for the NodeInfo document |
@@ -850,15 +943,16 @@ rm sys/sufi.sqlite
   Media URLs are protected by an unguessable random name, not by authentication:
   a private post's image is still readable by anyone who obtains its URL
 - Public pages send a strict Content-Security-Policy (no scripts, same-origin
-  fonts/images); the panel adds the inline script and same-origin `connect-src`
-  it needs
+  fonts/images plus HTTPS media); the panel adds the inline script and
+  same-origin `connect-src` it needs
 - Profile edits are federated as an `Update` of the actor document, so
   followers see a new name, bio or avatar without waiting for a cache refresh
 - Posts are stored as plain text and rendered to safe HTML (escaped, URL
   linkified, mentions/hashtags tagged, paragraphs preserved) when they go out
-- The panel CSP allows same-origin and HTTPS images (an avatar may be hosted
-  elsewhere), no scripts beyond its own inline panel code, and no framing;
-  uploads are removed with their post and orphans are pruned after a day
+- The panel CSP allows same-origin and HTTPS images and media (an avatar or
+  attachment may be hosted elsewhere), no scripts beyond its own inline panel
+  code, and no framing; uploads are removed with their post and orphans are
+  pruned after a day
 - `$password` accepts a plain string or a bcrypt/argon hash; a hash is
   recommended (it survives a config leak)
 
@@ -921,12 +1015,9 @@ The whole suite runs locally with PHP, OpenSSL, PHPStan and PHPCS on `PATH`:
 ```
 
 The gate lints every source PHP file (`php -l`), runs PHPStan level 0 over `sys`,
-`templates`, `scripts` and `index.php`, and runs PHPCS PSR-12 with `-n` over
-source and test PHP files (instance `sys/config.php` excluded; only long-line
-warnings remain). A missing PHPStan or PHPCS exits 2 with the install hint and
-`gate: unverified`. Install both with Composer if you do not have them:
-`composer global require phpstan/phpstan squizlabs/php_codesniffer` and add
-Composer's global `vendor/bin` directory to your `PATH`.
+`templates`, `scripts` and `index.php`, and runs PHPCS PSR-12 with `-n` over the
+tracked PHP files (only long-line warnings remain). A missing PHPStan or PHPCS
+exits 2 with the install hint and `gate: unverified`.
 
 It builds two throwaway instances in a temp directory (one at the domain root,
 one under `/sufi`), starts a fake remote server, exercises discovery, posting,

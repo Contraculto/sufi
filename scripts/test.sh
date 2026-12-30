@@ -4,16 +4,15 @@
 #
 #   ./scripts/test.sh
 #
-# tests/run.php is SUFI's own PHP harness, an accepted exception to the
-# workspace PHP rule (plan 0056): a single-file PHP app with no Composer or
-# PHPUnit tree, so the harness counts its own assertions as `checks:`.
+# tests/run.php is SUFI's own PHP harness for a single-file PHP app with no
+# Composer or PHPUnit tree, so the harness counts its own assertions as
+# `checks:`.
 #
 # It builds two throwaway instances in a temp dir (one at the domain root, one
 # under /sufi), starts a fake remote server, runs tests/run.php against them and
 # deletes everything afterwards. Nothing touches your real sys/ directory.
 #
-# Contract: docs/01-Shared Tooling/gate-contract.md (workspace vault).
-# The gate writes no test files.
+# The gate writes no test files in the project tree.
 # 0 = ran and passed · 1 = failed · 2 = could not run.
 
 set -euo pipefail
@@ -131,6 +130,10 @@ make_instance "$sandbox/root" '' "$port" true
 # The prefixed instance uses a bcrypt hash to exercise password_verify().
 hash=$("$php" -r 'echo password_hash("testpass", PASSWORD_DEFAULT);')
 make_instance "$sandbox/prefix" '/sufi' "$port_prefix" false "$hash"
+cat >> "$sandbox/prefix/sys/config.php" <<PHP
+
+\$panel_url = 'http://127.0.0.1:$port_prefix/sufi/sufi/panel/';
+PHP
 openssl genrsa -out "$sandbox/remote.pem" 2048 2>/dev/null
 export SUFI_REMOTE_KEY="$sandbox/remote.pem"
 export SUFI_REMOTE_LOG="$sandbox/remote-inbox.log"
