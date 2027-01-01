@@ -1,6 +1,8 @@
-# SUFI — Single User Fediverse Instance
+# SUFI · Single User Fediverse Instance
 
-A minimal, no-framework PHP ActivityPub server for one user. Drop it on any shared PHP host alongside an existing website. No Composer, no build step, no database server.
+A minimal ActivityPub server for one person, written in plain PHP with SQLite. It runs on shared hosting alongside an existing site, without Composer, a build step or a database server.
+
+Website: [contraculto.com/sufi](https://contraculto.com/sufi/)
 
 Current version: **1.2.0**. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
@@ -12,11 +14,11 @@ The fediverse is a network of independent servers that talk to each other using 
 
 To join the fediverse you need three things:
 
-1. **An identity** — a URL that identifies you as an actor: `https://example.com/ap/actor`
-2. **WebFinger** — a discovery endpoint at `/.well-known/webfinger` that lets other servers find your actor from a handle like `@alice@example.com`
-3. **An inbox** — a URL that accepts `POST` requests carrying signed JSON activities (Follow, Like, Create, Announce…)
+1. **An identity** · a URL that identifies you as an actor: `https://example.com/ap/actor`
+2. **WebFinger** · a discovery endpoint at `/.well-known/webfinger` that lets other servers find your actor from a handle like `@alice@example.com`
+3. **An inbox** · a URL that accepts `POST` requests carrying signed JSON activities (Follow, Like, Create, Announce…)
 
-Everything else — your profile, your posts, your follower list — is just JSON served from URLs.
+Everything else · your profile, your posts, your follower list · is just JSON served from URLs.
 
 ### How HTTP Signatures work
 
@@ -134,7 +136,7 @@ deploy/
 
 - PHP 8.1+ with `pdo_sqlite`, `mbstring` and `fileinfo` extensions (`openssl` is built into PHP on Debian/Ubuntu; `gd` is optional for image resizing and thumbnails)
 - Apache with `mod_rewrite` enabled, or Nginx with PHP-FPM
-- HTTPS (required by ActivityPub — other servers will reject unsigned HTTP requests)
+- HTTPS (required by ActivityPub · other servers will reject unsigned HTTP requests)
 
 Check extensions:
 ```bash
@@ -151,7 +153,7 @@ sudo apt install php8.4-cli php8.4-fpm php8.4-sqlite3 php8.4-mbstring
 
 ### 2. Place the files
 
-**Option A — alongside an existing site (recommended):**
+**Option A · alongside an existing site (recommended):**
 
 Copy the `sufi/` directory inside your document root:
 ```
@@ -159,7 +161,7 @@ Copy the `sufi/` directory inside your document root:
 /var/www/html/sufi/     ← SUFI files go here
 ```
 
-**Option B — at the domain root (SUFI is the whole site):**
+**Option B · at the domain root (SUFI is the whole site):**
 
 Copy files directly into the document root:
 ```
@@ -249,7 +251,7 @@ Nothing to do. The schema is applied and your Actor row is created on the first
 request, from `sys/config.php` and `sys/private.pem`.
 
 Display name, bio and avatar come from `$actor_name`, `$actor_summary` and
-`$actor_icon` in the config — but only on that first creation. After that the
+`$actor_icon` in the config · but only on that first creation. After that the
 database owns those three fields:
 
 ```bash
@@ -267,9 +269,9 @@ curl -s http://127.0.0.1:8080/ap/actor | python3 -m json.tool
 
 ### 6. Configure your web server
 
-#### Apache — shared hosting (`.htaccess`)
+#### Apache · shared hosting (`.htaccess`)
 
-**Option A — SUFI alongside existing site:**
+**Option A · SUFI alongside existing site:**
 
 Add the following to the top of your existing site's `.htaccess` (the one in the document root), before any existing routing rules:
 
@@ -289,11 +291,11 @@ RewriteRule ^authorize_interaction/?$ /sufi/index.php [QSA,L]
 # ... your existing rules follow here ...
 ```
 
-**Option B — SUFI at domain root:**
+**Option B · SUFI at domain root:**
 
 SUFI's own `.htaccess` is already configured. Switch it to standalone mode by editing `.htaccess` and uncommenting the three standalone lines.
 
-#### Apache — VirtualHost (VPS)
+#### Apache · VirtualHost (VPS)
 
 See `deploy/apache-vhost.conf` for a full example.
 
@@ -420,7 +422,7 @@ SUFI has a simple HTTP API for creating content and managing social connections.
 Two methods are supported:
 
 1. **Session cookie**: log in through the panel at `$panel_url` (default `/sufi/`) and use the returned cookie for all requests. This is what the web panel uses.
-2. **Password in request body** — include `password=your-secret` in POST form data or JSON for write endpoints.
+2. **Password in request body** · include `password=your-secret` in POST form data or JSON for write endpoints.
 
 Read-only panel endpoints (`GET /ap/post`, `GET /ap/inbox`, `GET /ap/timeline`, `GET /ap/people`) accept either method. Public ActivityPub endpoints (`/ap/actor`, `/ap/outbox`, public `/ap/post/{guid}`) need no authentication.
 
@@ -442,7 +444,7 @@ sent as `summary` plus `sensitive: true`.
 Only `public` posts are listed on the profile page, in tag pages and in
 `/ap/outbox`. `unlisted` posts are delivered to followers and remain readable
 at their `/ap/post/{guid}` URL, but they are not enumerated. `private` posts
-are delivered to followers and are **not** fetchable anonymously — their URL
+are delivered to followers and are **not** fetchable anonymously · their URL
 returns 404 unless you are signed in to the panel.
 
 Mentions (`@user@server`) and hashtags (`#tag`) are recognised automatically:
@@ -691,7 +693,7 @@ Cookie: PHPSESSID=...
 ```
 
 The home timeline: posts, replies and boosts from the accounts you follow,
-newest first. Entries are flat — each one carries its own `preview` — and a
+newest first. Entries are flat · each one carries its own `preview` · and a
 reply also carries `parent` with whatever context is local. Pass
 `hide_replies_to_followed=1` to drop replies aimed at followed accounts before
 pagination; the panel's timeline enables that filter by default and remembers
@@ -902,7 +904,7 @@ sqlite3 sys/sufi.sqlite "SELECT public_key FROM Actor LIMIT 1" | openssl pkey -p
 **Posts aren't appearing on Mastodon**
 
 1. Check you have followers: `sqlite3 sys/sufi.sqlite "SELECT actor_uri FROM Follower;"`
-2. Outbound HTTP must work from your server — some shared hosts block it. Test:
+2. Outbound HTTP must work from your server · some shared hosts block it. Test:
    ```bash
    php -r "echo file_get_contents('https://mastodon.social/.well-known/nodeinfo');"
    ```
@@ -921,11 +923,11 @@ rm sys/sufi.sqlite
 - `sys/` is blocked from direct web access via `.htaccess` and the Nginx/Apache configs
 - `scripts/`, `tests/`, `docs/`, `deploy/` and `templates/` are blocked as well; only `fonts/` is served as a static directory
 - The private key (`sys/private.pem`) and database (`sys/sufi.sqlite`) are inside `sys/` and therefore protected
-- Never commit `sys/private.pem` or `sys/sufi.sqlite` to version control — add them to `.gitignore`
-- The `password` in `config.php` is compared in constant time. Use a long random value, or better a bcrypt/argon hash — an empty password is rejected. Panel login and password-authenticated API calls share a per-IP attempt limit, and the public inbox is rate-limited per IP as well
+- Never commit `sys/private.pem` or `sys/sufi.sqlite` to version control · add them to `.gitignore`
+- The `password` in `config.php` is compared in constant time. Use a long random value, or better a bcrypt/argon hash · an empty password is rejected. Panel login and password-authenticated API calls share a per-IP attempt limit, and the public inbox is rate-limited per IP as well
 - Browser-based requests use a session cookie protected by a CSRF token; script/API clients authenticate with the password in the request body
 - Every activity posted to the inbox is signature-checked before it is stored or acted on: unsigned, tampered, or wrong-key deliveries get HTTP 401. Legacy signatures must cover the request target, host, date and body digest; RFC 9421 signatures must cover request target, host/authority and body digest and carry freshness via a signed `date` or `created`/`expires` params. Both enforce `$signature_max_skew` (default 300s), so an old signature cannot be replayed with a new date or endpoint. Verified activities with an `id` are deduplicated (`InboxSeen` table): a replay still gets HTTP 202 but is not stored again and does not repeat side effects. An activity's `published` date is never used to reject delayed delivery
-- Incoming `Create` and `Announce` activities are stored as inbox items, `Like`s also land in the likes collection, `Follow`/`Undo` update followers. Everything else is accepted and ignored — SUFI is a publishing server, not a reader
+- Incoming `Create` and `Announce` activities are stored as inbox items, `Like`s also land in the likes collection, `Follow`/`Undo` update followers. Everything else is accepted and ignored · SUFI is a publishing server, not a reader
 - The panel logs in by posting back to `/sufi/` itself, so it works without extra rewrite rules for `/sufi/login` or `/sufi/logout`
 - Remote fetches are limited to HTTPS and public IPs with a 4s timeout, no redirects, and a short-lived cache. Outbound deliveries go through the same host guard with a 10s timeout. Inbox and key URLs come from remote actor documents, so this guard is what stops SUFI from being used as an SSRF proxy
 - Failed signature checks and delivery failures append to a single rotated `sys/logs/security.log`, never one file per request
@@ -939,7 +941,7 @@ rm sys/sufi.sqlite
   after `$session_lifetime` of inactivity; the panel sends CSP / nosniff /
   frame-deny headers
 - Uploads are validated with `getimagesize()`, stored under `sys/uploads/` and
-  served through `/ap/media/` — the directory itself is not web-accessible.
+  served through `/ap/media/` · the directory itself is not web-accessible.
   Media URLs are protected by an unguessable random name, not by authentication:
   a private post's image is still readable by anyone who obtains its URL
 - Public pages send a strict Content-Security-Policy (no scripts, same-origin
@@ -991,7 +993,7 @@ SUFI_BACKUP_KEEP=30 ./scripts/ops/backup.sh  # keep more
 ```
 
 Every backup is verified with `PRAGMA integrity_check` before it is kept.
-The database is the only thing `backup.sh` copies — uploaded images in
+The database is the only thing `backup.sh` copies · uploaded images in
 `sys/uploads/` are not included, so archive that directory separately if you
 care about keeping them.
 
